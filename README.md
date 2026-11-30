@@ -30,13 +30,13 @@ Team names must match the Drupal checkbox label exactly. Rows with a blank team 
 **Also set each page's own team** (off by default): saves the whole page, which can make Drupal restore a menu link or rebuild the URL. Not saved when:
 
 - "Provide a menu link" or "Generate automatic URL alias" is on (`skipped_menu_risk`).
-- The URL alias doesn't match the end of the page URL (`skipped_wrong_node`; needs the settings check on).
+- The public URL doesn't match the page URL (`skipped_wrong_node`; needs the settings check on). If the public URL can't be read, it compares the alias with the end of the page URL, which is weaker.
 
 ## Page settings before / after
 
 For each page, the extension opens the Edit form before and after processing, without saving it, and compares:
 
-Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias
+Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias · **Public URL**
 
 Click **Download page settings (before / after)**, during or after a run, to get `page_settings.csv` with one row per page per field:
 
@@ -51,9 +51,9 @@ Click **Download page settings (before / after)**, during or after a run, to get
 
 **Limits**
 
-- Compares the form fields, not the page's public URL. On arts, nested pages show only the last URL segment in **URL alias** (e.g. `contacts`), so a duplicated parent path may not show up as a change.
-- Several pages can share an alias such as `contacts`, so the alias match can't always detect a wrong page.
+- **Public URL** is where `/node/<id>` redirects. If that can't be read, `changed` is `unknown` and the page is listed under Needs attention (`public_url_unknown`).
 - Compares only right before and right after a page is processed. Earlier or later changes aren't seen, and someone else's edit in between would show up.
+- Doesn't record whether other menu items changed, only this page's own settings.
 
 ## Reports
 

@@ -558,21 +558,53 @@
     return settings;
   }
 
+  /**
+   * The page's real URL: where Drupal sends /node/<id>. The alias field can
+   * hold only the last segment, so it can't show a duplicated parent path.
+   * no-store: a cached redirect would hide a change. null = could not read it.
+   */
+  async function readPublicUrl() {
+    const m = window.location.pathname.match(/^\/node\/(\d+)\/edit\/?$/);
+    if (!m) return null;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 30000);
+    try {
+      const res = await fetch(`/node/${m[1]}`, {
+        credentials: 'include',
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      const u = new URL(res.url);
+      if (!res.ok || u.origin !== window.location.origin) return null;
+      // Still on /node/<id> means the redirect did not happen: not a public URL.
+      if (/^\/node\/\d+\/?$/.test(u.pathname)) return null;
+      return u.origin + u.pathname;
+    } catch (e) {
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'CAPTURE_NODE_SETTINGS') {
-      try {
-        const settings = readNodeSettings(document);
-        const isEditForm = settings.title !== null || !!document.querySelector('form.node-form, form[id^="node-"]');
-        sendResponse({
-          ok: isEditForm,
-          settings,
-          url: window.location.href,
-          notes: isEditForm ? '' : 'not a node edit form (no access, or redirected)'
-        });
-      } catch (e) {
-        sendResponse({ ok: false, settings: null, notes: String(e) });
-      }
-      return;
+      (async () => {
+        try {
+          const settings = readNodeSettings(document);
+          const isEditForm =
+            /\/edit\/?$/.test(window.location.pathname) && settings.title !== null;
+          if (isEditForm) settings.public_url = await readPublicUrl();
+          sendResponse({
+            ok: isEditForm,
+            settings,
+            url: window.location.href,
+            notes: isEditForm ? '' : 'not a node edit form (signed out, no access, or redirected)'
+          });
+        } catch (e) {
+          sendResponse({ ok: false, settings: null, notes: String(e) });
+        }
+      })();
+      return true;
     }
 
     if (msg.type === 'ASSIGN_TEAM') {

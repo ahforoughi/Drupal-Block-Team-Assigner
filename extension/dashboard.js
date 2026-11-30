@@ -630,7 +630,9 @@ function makeFailureRow(e) {
         : type === 'settings'
           ? e.status === 'node_settings_changed'
             ? 'Page settings CHANGED during the run'
-            : 'Could not read page settings'
+            : e.status === 'public_url_unknown'
+              ? 'Fields unchanged, public URL could not be compared'
+              : 'Could not read page settings'
           : type === 'page'
           ? 'Page team not set'
           : `Block: ${e.block_label || 'unknown'}`;
@@ -687,7 +689,8 @@ const NODE_SETTING_KEYS = [
   'weight',
   'enable_in_menu',
   'auto_url_alias',
-  'url_alias'
+  'url_alias',
+  'public_url'
 ];
 const OUTPUT_CSV_KEYS = [
   'page_title',

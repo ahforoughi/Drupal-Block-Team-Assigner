@@ -1051,7 +1051,7 @@ async function maybeAssignPageTeam(opts) {
   const editUrl = summary.page_edit_url || '';
   if (summary.node_identity_mismatch) {
     summary.page_team_status = 'skipped_wrong_node';
-    const why = `edit form alias is ${summary.node_identity_mismatch}, not this page's URL (wrong node, or alias already changed) — not saved`;
+    const why = `edit form belongs to ${summary.node_identity_mismatch}, not this page's URL (wrong node, or URL already changed) — not saved`;
     emitLog('warn', 'Page team skipped', why);
     logPageTeamEntry(page, editUrl, teamName, 'skipped_wrong_node', why);
     return;
@@ -1091,7 +1091,8 @@ const NODE_SETTING_LABELS = {
   weight: 'Weight',
   enable_in_menu: 'Enable in menu',
   auto_url_alias: 'Generate automatic URL alias',
-  url_alias: 'URL alias'
+  url_alias: 'URL alias',
+  public_url: 'Public URL'
 };
 const NODE_SETTING_KEYS = Object.keys(NODE_SETTING_LABELS);
 const NOT_ON_FORM = '(not on form)';
@@ -1143,6 +1144,22 @@ function aliasMismatch(alias, pageUrl) {
   return !(pagePath === a || pagePath.endsWith(`/${a}`));
 }
 
+function publicUrlMismatch(publicUrl, pageUrl) {
+  try {
+    const path = (u) => normalizePath(decodeURIComponent(new URL(u).pathname));
+    return path(publicUrl) !== path(pageUrl);
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 'no' | 'YES' | 'unknown' (public URL unreadable on either side) | 'pending'. */
+function settingChange(key, before, after) {
+  if (after === undefined) return 'pending';
+  if (key === 'public_url' && (before === NOT_ON_FORM || after === NOT_ON_FORM)) return 'unknown';
+  return before === after ? 'no' : 'YES';
+}
+
 function logNodeSettingsEntry(page, editUrl, status, notes) {
   recordEntry({
     page_url: page.page_url,
@@ -1177,12 +1194,18 @@ async function captureNodeSettingsBefore(tabId, page, summary, rw) {
     summary.node_settings_captured = true;
 
     const alias = summary.url_alias_before;
-    if (aliasMismatch(alias, page.page_url)) {
-      summary.node_identity_mismatch = `/${normalizePath(alias)} (${summary.title_before})`;
+    const publicUrl = summary.public_url_before;
+    const knowsUrl = publicUrl !== NOT_ON_FORM;
+    const mismatch = knowsUrl
+      ? publicUrlMismatch(publicUrl, page.page_url)
+      : aliasMismatch(alias, page.page_url);
+    if (mismatch) {
+      const found = knowsUrl ? publicUrl : `/${normalizePath(alias)}`;
+      summary.node_identity_mismatch = `${found} (${summary.title_before})`;
       emitLog(
         'warn',
-        'URL alias does not match this page',
-        `${page.page_url} → ${editUrl} has alias /${normalizePath(alias)}`
+        'URL does not match this page',
+        `${page.page_url} → ${editUrl} belongs to ${found}`
       );
     }
     emitLog(
@@ -1213,13 +1236,23 @@ async function captureNodeSettingsAfter(tabId, page, summary, rw) {
       const after = settingValue(res.settings, k);
       summary[`${k}_after`] = after;
       const before = summary[`${k}_before`];
-      if (before !== after) changes.push(`${NODE_SETTING_LABELS[k]}: "${before}" → "${after}"`);
+      if (settingChange(k, before, after) === 'YES') changes.push(`${NODE_SETTING_LABELS[k]}: "${before}" → "${after}"`);
     }
     summary.node_changes = changes.join('; ');
     if (changes.length) {
       summary.node_settings_status = 'changed';
       emitLog('error', 'Page settings CHANGED', `${page.page_url} — ${summary.node_changes}`);
       logNodeSettingsEntry(page, editUrl, 'node_settings_changed', summary.node_changes);
+    } else if (
+      settingChange('public_url', summary.public_url_before, summary.public_url_after) === 'unknown'
+    ) {
+      summary.node_settings_status = 'public_url_unknown';
+      logNodeSettingsEntry(
+        page,
+        editUrl,
+        'public_url_unknown',
+        `fields unchanged, but public URL could not be compared: ${summary.public_url_before} → ${summary.public_url_after}`
+      );
     } else {
       summary.node_settings_status = 'unchanged';
       emitLog('success', 'Page settings unchanged', page.page_url);
@@ -1282,7 +1315,7 @@ async function downloadNodeSettingsCsv() {
     for (const k of NODE_SETTING_KEYS) {
       const before = s[`${k}_before`];
       const after = s[`${k}_after`];
-      const changed = after === undefined ? 'pending' : before === after ? 'no' : 'YES';
+      const changed = settingChange(k, before, after);
       rows.push([...base, NODE_SETTING_LABELS[k], before, after === undefined ? '' : after, changed]);
     }
   }
