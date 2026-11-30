@@ -542,9 +542,50 @@
       word-break: break-word;
     }
 
+    .safe-tag {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      background: #e6f4ea;
+      color: #1e7e34;
+    }
+    .warn-tag {
+      font-size: 0.6rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      font-weight: 700;
+      padding: 2px 6px;
+      border-radius: 999px;
+      color: #fcd34d;
+      border: 1px solid rgba(250, 204, 21, 0.5);
+      white-space: nowrap;
+      margin-left: 4px;
+    }
+
+    .warn-hint {
+      border-left: 2px solid rgba(250, 204, 21, 0.5);
+      padding-left: 10px;
+      margin-top: 8px;
+    }
+
+    .failure-chip.type-settings { background: #fdecea; color: #b3261e; }
+    .failure-chip.type-guard {
+      color: #c4b5fd;
+      border-color: rgba(167, 139, 250, 0.5);
+    }
+
     .failure-status {
       font-weight: 600;
       color: #f87171;
+    }
+
+    .failure-status.neutral {
+      color: #c4b5fd;
     }
 
     .failure-links {
@@ -608,10 +649,31 @@
 
       <div class="section-divider">
         <div class="check-row">
-          <input type="checkbox" id="assignPageTeam" checked />
+          <input type="checkbox" id="assignPageTeam" />
           <label for="assignPageTeam" style="margin:0;">
-            Also set each page's own team (opens the page's Edit form and sets the same team).
+            Also set each page's own team <span class="warn-tag">changes the page</span>
           </label>
+        </div>
+        <div class="hint warn-hint">
+          This <strong>saves the whole page</strong>, not just the team. When Drupal saves a page it can
+          <strong>re-create a menu link you deleted</strong> and <strong>rebuild the page's URL</strong>.
+          As a safeguard, pages that have “Provide a menu link” or “Generate automatic URL alias” turned on are
+          <strong>skipped, not saved</strong> — they're listed under Results so you can set those by hand.
+          Leave this off unless you need it. Assigning teams to <em>blocks</em> is unaffected.
+        </div>
+      </div>
+
+      <div class="section-divider">
+        <div class="check-row">
+          <input type="checkbox" id="captureNodeSettings" checked />
+          <label for="captureNodeSettings" style="margin:0;">
+            Check page settings before &amp; after <span class="safe-tag">read-only</span>
+          </label>
+        </div>
+        <div class="hint">
+          Opens each page's Edit form before and after processing — <strong>never saves it</strong> — and records
+          Title, menu settings (menu link, title, parent, weight, enabled) and URL alias. Anything that changed shows
+          under <strong>Results → Needs attention</strong> and in <code>output.csv</code>. Adds a few seconds per page.
         </div>
       </div>
 
@@ -627,6 +689,10 @@
           <button type="button" class="secondary" id="downloadOutputBtn" disabled style="flex:1;">Download results</button>
           <button type="button" class="secondary" id="downloadLogBtn" disabled style="flex:1;">Download detailed log</button>
         </div>
+        <div class="row" style="margin-top:8px;">
+          <button type="button" class="secondary" id="downloadSettingsBtn" disabled style="flex:1;">Download page settings (before / after)</button>
+        </div>
+        <div class="hint">One row per page per field — Title, menu settings, URL alias — with <code>changed</code> = YES/no. Works during a run too.</div>
       </div>
 
       <details class="advanced">

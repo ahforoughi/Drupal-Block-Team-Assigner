@@ -6,8 +6,18 @@ let running = false;
 let cancelRequested = false;
 let runTabId = null;
 let renderWaitMs = 1200;
-/** When true, also set the page/node's own team to match its blocks' team. */
-let assignPageTeamEnabled = true;
+/**
+ * When true, also set the page/node's own team to match its blocks' team.
+ * Off by default: saving a node makes Drupal re-assert its menu link and
+ * regenerate its URL alias, so this must be an explicit opt-in.
+ */
+let assignPageTeamEnabled = false;
+/**
+ * When true, read the node edit form (title, menu settings, URL alias) before
+ * and after each page is processed and report any difference. Read-only: the
+ * form is opened and left without saving.
+ */
+let captureNodeSettingsEnabled = true;
 
 const ASSIGN_ALARM = 'assign_continue';
 const ASSIGN_BATCH_SIZE = 3;
@@ -29,6 +39,8 @@ let guardrails = {
   maxAssignments: 0,
   assignGapMs: 800,
   postSaveWaitMs: 1200,
+  /** Never save a node whose menu link / auto URL alias would be rebuilt. */
+  skipMenuRiskPages: true,
   anomalyAutoPauseEnabled: true,
   anomalyMinSample: 10,
   anomalyErrorRatePct: 15,
@@ -40,6 +52,12 @@ let guardrails = {
 /** Count as "ok" for progress (block already had the team). */
 function isAssignmentOk(status) {
   return status === 'success' || status === 'already_set';
+}
+
+/** Deliberately not attempted — a guardrail declined it, not a failure. */
+function isAssignmentSkipped(status) {
+  if (status === 'skipped_wrong_node') return true;
+  return status === 'skipped_menu_risk';
 }
 
 function emitAssignResultLog(status, notes) {
@@ -64,6 +82,35 @@ function emitLog(level, message, details) {
 
 function emitPageSummary(summary) {
   chrome.runtime.sendMessage({ type: 'PAGE_SUMMARY_UPDATE', summary }).catch(() => {});
+  // Persist after every page so exports work mid-run and survive a
+  // service-worker restart.
+  chrome.storage.local
+    .set({ [STORAGE_KEYS.outputPageSummaries]: pageSummaries })
+    .catch(() => {});
+}
+
+/** This run's page summaries: in-memory copy, or the persisted one if the worker restarted. */
+async function getSummariesForExport() {
+  let stored = [];
+  try {
+    const got = await chrome.storage.local.get(STORAGE_KEYS.outputPageSummaries);
+    const v = got && got[STORAGE_KEYS.outputPageSummaries];
+    if (Array.isArray(v)) stored = v;
+  } catch {
+    /* ignore */
+  }
+  return stored.length > pageSummaries.length ? stored : pageSummaries;
+}
+
+function csvCell(v) {
+  return `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+}
+
+function downloadCsv(filename, header, rows) {
+  const lines = [header.map(csvCell).join(',')];
+  for (const r of rows) lines.push(r.map(csvCell).join(','));
+  const url = `data:text/csv;charset=utf-8,${encodeURIComponent('\uFEFF' + lines.join('\n'))}`;
+  chrome.downloads.download({ url, filename, saveAs: true });
 }
 
 /** Store a run-log row and stream it to the dashboard for live analytics. */
@@ -174,6 +221,8 @@ function createAnomalyState() {
 
 function updateAnomalyState(state, status, notes) {
   const next = state || createAnomalyState();
+  // A guardrail skip is an intended outcome — keep it out of the error rate.
+  if (isAssignmentSkipped(status)) return next;
   next.total += 1;
   if (!isAssignmentOk(status)) next.errors += 1;
   if (status === 'team_option_not_found') {
@@ -242,6 +291,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
     if (typeof msg.renderWaitMs === 'number') renderWaitMs = msg.renderWaitMs;
     if (typeof msg.assignPageTeam === 'boolean') assignPageTeamEnabled = msg.assignPageTeam;
+    if (typeof msg.captureNodeSettings === 'boolean') captureNodeSettingsEnabled = msg.captureNodeSettings;
     mergeGuardrailsFromMsg(msg);
     logEntries = [];
     pageSummaries = [];
@@ -272,6 +322,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         }
         if (typeof msg.renderWaitMs === 'number') renderWaitMs = msg.renderWaitMs;
         if (typeof msg.assignPageTeam === 'boolean') assignPageTeamEnabled = msg.assignPageTeam;
+        if (typeof msg.captureNodeSettings === 'boolean') {
+          captureNodeSettingsEnabled = msg.captureNodeSettings;
+        }
         mergeGuardrailsFromMsg(msg);
         const pageLimit = msg.mode === 'test' ? msg.limit || 1 : pages.length;
         const testFirstBlockOnly = msg.mode === 'test';
@@ -334,6 +387,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'DOWNLOAD_LOG') {
     downloadLogCsv();
+  }
+
+  if (msg.type === 'DOWNLOAD_NODE_SETTINGS') {
+    downloadNodeSettingsCsv();
   }
 
   if (msg.type === 'DOWNLOAD_OUTPUT_LOG') {
@@ -440,6 +497,7 @@ async function runPages(pageLimit, testFirstBlockOnly) {
   );
 
   pageSummaries = [];
+  await chrome.storage.local.remove(STORAGE_KEYS.outputPageSummaries).catch(() => {});
 
   const state = {
     validPages,
@@ -451,6 +509,7 @@ async function runPages(pageLimit, testFirstBlockOnly) {
     tabId,
     renderWaitMs,
     assignPageTeamEnabled,
+    captureNodeSettingsEnabled,
     assignGapMs: guardrails.assignGapMs,
     postSaveWaitMs: guardrails.postSaveWaitMs,
     anomalyState: createAnomalyState(),
@@ -495,6 +554,7 @@ async function runNextChunk() {
     tabId,
     renderWaitMs: rw,
     assignPageTeamEnabled: pageTeamEnabled,
+    captureNodeSettingsEnabled: captureEnabled,
     assignGapMs,
     postSaveWaitMs,
     anomalyState,
@@ -545,6 +605,17 @@ async function runNextChunk() {
         bi = 0;
         pageScanned = true;
 
+        if (captureEnabled) {
+          const scanSummary = pageSummaries[pageSummaries.length - 1];
+          const navigated = await captureNodeSettingsBefore(tabId, page, scanSummary, rw);
+          if (navigated && currentBlocks.length) {
+            // Block edit links live on the page view — go back before assigning.
+            await chrome.tabs.update(tabId, { url: page.page_url });
+            await waitForTabComplete(tabId, 30000);
+            if (rw > 0) await sleep(rw);
+          }
+        }
+
         emitLog(
           'info',
           `Page ${pi + 1}/${validPages.length}: scanned`,
@@ -563,6 +634,7 @@ async function runNextChunk() {
             postSaveWaitMs,
             renderWaitMs: rw
           });
+          if (captureEnabled) await captureNodeSettingsAfter(tabId, page, skipSummary, rw);
           emitPageSummary(skipSummary);
           pi++;
           pageScanned = false;
@@ -770,6 +842,9 @@ async function runNextChunk() {
           renderWaitMs: rw
         });
       }
+      if (captureEnabled && doneSummary) {
+        await captureNodeSettingsAfter(tabId, page, doneSummary, rw);
+      }
       if (doneSummary) emitPageSummary(doneSummary);
 
       pi++;
@@ -914,6 +989,7 @@ async function sendAssignPageTeam(tabId, teamName, postSaveWaitMs) {
     {
       type: 'ASSIGN_PAGE_TEAM',
       teamName,
+      skipMenuRiskPages: guardrails.skipMenuRiskPages !== false,
       postSaveWaitMs: typeof postSaveWaitMs === 'number' ? postSaveWaitMs : guardrails.postSaveWaitMs
     },
     25,
@@ -973,6 +1049,13 @@ async function maybeAssignPageTeam(opts) {
   }
 
   const editUrl = summary.page_edit_url || '';
+  if (summary.node_identity_mismatch) {
+    summary.page_team_status = 'skipped_wrong_node';
+    const why = `edit form alias is ${summary.node_identity_mismatch}, not this page's URL (wrong node, or alias already changed) — not saved`;
+    emitLog('warn', 'Page team skipped', why);
+    logPageTeamEntry(page, editUrl, teamName, 'skipped_wrong_node', why);
+    return;
+  }
   if (!editUrl) {
     summary.page_team_status = 'no_edit_url';
     emitLog('warn', 'Page team skipped', `No edit form link found on ${page.page_url}`);
@@ -998,6 +1081,155 @@ async function maybeAssignPageTeam(opts) {
   logPageTeamEntry(page, editUrl, teamName, status, notes);
 }
 
+/* ─── node settings snapshot (before / after) ─────────────────────── */
+
+const NODE_SETTING_LABELS = {
+  title: 'Title',
+  provide_menu_link: 'Provide a menu link',
+  menu_link_title: 'Menu link title',
+  parent_link: 'Parent link',
+  weight: 'Weight',
+  enable_in_menu: 'Enable in menu',
+  auto_url_alias: 'Generate automatic URL alias',
+  url_alias: 'URL alias'
+};
+const NODE_SETTING_KEYS = Object.keys(NODE_SETTING_LABELS);
+const NOT_ON_FORM = '(not on form)';
+const OUTPUT_NODE_SETTING_COLUMNS = [
+  'node_settings_status',
+  'node_changes',
+  ...NODE_SETTING_KEYS.flatMap((k) => [`${k}_before`, `${k}_after`])
+];
+
+async function readNodeSettingsFromEditForm(tabId, editUrl, rw) {
+  await chrome.tabs.update(tabId, { url: editUrl });
+  await waitForTabComplete(tabId, 30000);
+  if (rw > 0) await sleep(rw);
+  const { ok, error, response } = await sendTabMessageWithRetry(
+    tabId,
+    { type: 'CAPTURE_NODE_SETTINGS' },
+    25,
+    200
+  );
+  if (!ok) return { ok: false, notes: `no receiver for CAPTURE_NODE_SETTINGS: ${error}` };
+  return response || { ok: false, notes: 'no response from content script' };
+}
+
+function settingValue(settings, key) {
+  const v = settings ? settings[key] : null;
+  return v === null || v === undefined ? NOT_ON_FORM : String(v);
+}
+
+function normalizePath(p) {
+  return String(p || '')
+    .trim()
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase();
+}
+
+/** Alias on the edit form should equal (or end) the page's own path; if not, it's another node. */
+function aliasMismatch(alias, pageUrl) {
+  if (!alias || alias === NOT_ON_FORM) return false;
+  let path = '';
+  try {
+    path = new URL(pageUrl).pathname;
+  } catch (e) {
+    return false;
+  }
+  const a = normalizePath(alias);
+  const pagePath = normalizePath(decodeURIComponent(path));
+  // Some sites store only the last segment ("contacts") and build the rest of
+  // the URL from the menu parents, so a suffix match is a match.
+  return !(pagePath === a || pagePath.endsWith(`/${a}`));
+}
+
+function logNodeSettingsEntry(page, editUrl, status, notes) {
+  recordEntry({
+    page_url: page.page_url,
+    block_label: '(page settings)',
+    block_edit_url: editUrl || '',
+    team_name: '',
+    status,
+    notes: notes || '',
+    timestamp: new Date().toISOString()
+  });
+}
+
+/**
+ * Snapshot the node edit form before anything on the page is touched.
+ * Returns true when the tab was navigated away from the page view.
+ */
+async function captureNodeSettingsBefore(tabId, page, summary, rw) {
+  if (!summary) return false;
+  const editUrl = summary.page_edit_url || '';
+  if (!editUrl) {
+    summary.node_settings_status = 'no_edit_url';
+    return false;
+  }
+  try {
+    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw);
+    if (!res.ok || !res.settings) {
+      summary.node_settings_status = 'capture_failed';
+      logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `before: ${res.notes || 'unknown'}`);
+      return true;
+    }
+    for (const k of NODE_SETTING_KEYS) summary[`${k}_before`] = settingValue(res.settings, k);
+    summary.node_settings_captured = true;
+
+    const alias = summary.url_alias_before;
+    if (aliasMismatch(alias, page.page_url)) {
+      summary.node_identity_mismatch = `/${normalizePath(alias)} (${summary.title_before})`;
+      emitLog(
+        'warn',
+        'URL alias does not match this page',
+        `${page.page_url} → ${editUrl} has alias /${normalizePath(alias)}`
+      );
+    }
+    emitLog(
+      'info',
+      'Page settings: before',
+      NODE_SETTING_KEYS.map((k) => `${NODE_SETTING_LABELS[k]}: ${summary[`${k}_before`]}`).join(' | ')
+    );
+  } catch (e) {
+    summary.node_settings_status = 'capture_failed';
+    logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `before: ${String(e)}`);
+  }
+  return true;
+}
+
+/** Snapshot again after the page is done and record every field that changed. */
+async function captureNodeSettingsAfter(tabId, page, summary, rw) {
+  if (!summary || !summary.node_settings_captured) return;
+  const editUrl = summary.page_edit_url || '';
+  try {
+    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw);
+    if (!res.ok || !res.settings) {
+      summary.node_settings_status = 'capture_failed';
+      logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `after: ${res.notes || 'unknown'}`);
+      return;
+    }
+    const changes = [];
+    for (const k of NODE_SETTING_KEYS) {
+      const after = settingValue(res.settings, k);
+      summary[`${k}_after`] = after;
+      const before = summary[`${k}_before`];
+      if (before !== after) changes.push(`${NODE_SETTING_LABELS[k]}: "${before}" → "${after}"`);
+    }
+    summary.node_changes = changes.join('; ');
+    if (changes.length) {
+      summary.node_settings_status = 'changed';
+      emitLog('error', 'Page settings CHANGED', `${page.page_url} — ${summary.node_changes}`);
+      logNodeSettingsEntry(page, editUrl, 'node_settings_changed', summary.node_changes);
+    } else {
+      summary.node_settings_status = 'unchanged';
+      emitLog('success', 'Page settings unchanged', page.page_url);
+    }
+  } catch (e) {
+    summary.node_settings_status = 'capture_failed';
+    logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `after: ${String(e)}`);
+  }
+}
+
 async function sendScanBlocks(tabId) {
   const { ok, error, response } = await sendTabMessageWithRetry(
     tabId,
@@ -1015,6 +1247,47 @@ async function sendScanBlocks(tabId) {
 }
 
 /* ─── CSV downloads ───────────────────────────────────────────────── */
+
+/**
+ * page_settings.csv — one row per page per field, so reviewers can filter
+ * `changed = YES`. Pages without a snapshot get one row explaining why.
+ */
+async function downloadNodeSettingsCsv() {
+  const summaries = await getSummariesForExport();
+  if (!summaries.length) return;
+  const header = [
+    'page_url',
+    'page_title',
+    'page_edit_url',
+    'page_settings_status',
+    'page_team_status',
+    'field',
+    'before',
+    'after',
+    'changed'
+  ];
+  const rows = [];
+  for (const s of summaries) {
+    const base = [
+      s.page_url,
+      s.title_before || s.page_title,
+      s.page_edit_url,
+      s.node_settings_status || (s.node_settings_captured ? 'in_progress' : 'not_captured'),
+      s.page_team_status
+    ];
+    if (!s.node_settings_captured) {
+      rows.push([...base, '', '', '', '']);
+      continue;
+    }
+    for (const k of NODE_SETTING_KEYS) {
+      const before = s[`${k}_before`];
+      const after = s[`${k}_after`];
+      const changed = after === undefined ? 'pending' : before === after ? 'no' : 'YES';
+      rows.push([...base, NODE_SETTING_LABELS[k], before, after === undefined ? '' : after, changed]);
+    }
+  }
+  downloadCsv('page_settings.csv', header, rows);
+}
 
 function downloadLogCsv() {
   if (!logEntries.length) return;
@@ -1046,15 +1319,7 @@ function downloadLogCsv() {
 }
 
 async function downloadOutputCsv() {
-  let summaries = pageSummaries;
-
-  try {
-    const stored = await chrome.storage.local.get(STORAGE_KEYS.outputPageSummaries);
-    const v = stored && stored[STORAGE_KEYS.outputPageSummaries];
-    if (Array.isArray(v)) summaries = v;
-  } catch {
-    /* ignore */
-  }
+  const summaries = await getSummariesForExport();
 
   if (!summaries || !summaries.length) return;
 
@@ -1064,7 +1329,8 @@ async function downloadOutputCsv() {
     'page_team',
     'blocks_no_team_before',
     'blocks_no_team_after',
-    'page_team_status'
+    'page_team_status',
+    ...OUTPUT_NODE_SETTING_COLUMNS
   ];
 
   const lines = [header.join(',')];

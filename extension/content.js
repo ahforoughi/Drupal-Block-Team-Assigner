@@ -271,6 +271,17 @@
     return null;
   }
 
+  const FOREIGN_LINK_CONTAINERS =
+    '#toolbar-administration, #toolbar-bar, .toolbar-menu, .toolbar-tray, .toolbar-bar, .shortcuts, [data-toolbar-tray]';
+
+  function isOutsidePageChrome(a) {
+    try {
+      return !!a.closest(FOREIGN_LINK_CONTAINERS);
+    } catch (e) {
+      return false;
+    }
+  }
+
   /**
    * URL of this node's edit form, read from the local-tasks ("View / Edit /
    * Delete / Layout") tabs. Prefer the canonical /node/<id>/edit route; fall
@@ -305,6 +316,9 @@
 
     let fallback = '';
     for (const a of anchors) {
+      // The admin toolbar lists *other* nodes ("recent edits", shortcuts) —
+      // never treat those as this page's Edit tab.
+      if (isOutsidePageChrome(a)) continue;
       const href = a.getAttribute('href') || '';
       if (!href) continue;
       const h = href.split('#')[0].split('?')[0];
@@ -370,7 +384,197 @@
     } catch (e) {}
   }
 
+  const MENU_ENABLED_SELECTORS = [
+    '#edit-menu-enabled',
+    'input[name="menu[enabled]"]',
+    'input[data-drupal-selector="edit-menu-enabled"]'
+  ];
+  const PATHAUTO_SELECTORS = [
+    '#edit-path-0-pathauto',
+    'input[name="path[0][pathauto]"]',
+    'input[name="path[pathauto]"]',
+    'input[data-drupal-selector="edit-path-0-pathauto"]'
+  ];
+
+  function findCheckedBySelectors(doc, selectors) {
+    for (const sel of selectors) {
+      try {
+        const el = doc.querySelector(sel);
+        if (el && el.type === 'checkbox') return { found: true, checked: !!el.checked };
+      } catch (e) {}
+    }
+    return { found: false, checked: false };
+  }
+
+  /**
+   * Saving a node makes Drupal re-assert its menu link and (with Pathauto)
+   * regenerate its URL alias. Detect those settings so the run can skip the
+   * page instead of triggering a rebuild as a side effect of setting Teams.
+   */
+  function getPageSaveRisks(doc) {
+    const risks = [];
+    const menu = findCheckedBySelectors(doc, MENU_ENABLED_SELECTORS);
+    if (menu.checked) risks.push('menu link enabled');
+    const pathauto = findCheckedBySelectors(doc, PATHAUTO_SELECTORS);
+    if (pathauto.checked) risks.push('automatic URL alias enabled');
+    return risks;
+  }
+
+  /** Current URL alias value, recorded so a caller can spot unexpected changes. */
+  function getCurrentAlias(doc) {
+    const selectors = [
+      '#edit-path-0-alias',
+      'input[name="path[0][alias]"]',
+      'input[name="path[alias]"]'
+    ];
+    for (const sel of selectors) {
+      try {
+        const el = doc.querySelector(sel);
+        if (el) return (el.value || '').trim();
+      } catch (e) {}
+    }
+    return '';
+  }
+
+  /* ── Read-only snapshot of the node edit form (title, menu, URL alias) ── */
+
+  function normText(s) {
+    return String(s || '').replace(/\s+/g, ' ').trim();
+  }
+
+  /** Form control whose <label> text matches `re` (fallback for unknown field names). */
+  function findControlByLabel(root, re) {
+    const doc = root.ownerDocument || root;
+    try {
+      for (const label of root.querySelectorAll('label')) {
+        if (!re.test(normText(label.textContent))) continue;
+        const forId = label.getAttribute('for');
+        if (forId) {
+          const el = doc.getElementById(forId);
+          if (el) return el;
+        }
+        const inner = label.querySelector('input, select, textarea');
+        if (inner) return inner;
+        const wrap = label.closest('.form-item, .js-form-item');
+        const sib = wrap && wrap.querySelector('input, select, textarea');
+        if (sib) return sib;
+      }
+    } catch (e) {}
+    return null;
+  }
+
+  function findControl(doc, selectors, labelRe) {
+    for (const sel of selectors) {
+      try {
+        const el = doc.querySelector(sel);
+        if (el) return el;
+      } catch (e) {}
+    }
+    return labelRe ? findControlByLabel(doc, labelRe) : null;
+  }
+
+  /** Value as a comparable string; null = field not on this form. */
+  function controlValue(el) {
+    if (!el) return null;
+    if (el.type === 'checkbox' || el.type === 'radio') return el.checked ? 'on' : 'off';
+    if (el.tagName === 'SELECT') {
+      const opt = el.options[el.selectedIndex];
+      if (!opt) return '';
+      // Parent options are indented with dashes ("-- About"); keep the value too
+      // so two same-named parents can be told apart.
+      const text = normText(opt.textContent).replace(/^-+\s*/, '');
+      return `${text} [${el.value}]`;
+    }
+    return normText(el.value);
+  }
+
+  const NODE_SETTING_FIELDS = [
+    {
+      key: 'title',
+      selectors: ['#edit-title-0-value', 'input[name="title[0][value]"]'],
+      label: /^title\b/i
+    },
+    {
+      key: 'provide_menu_link',
+      selectors: MENU_ENABLED_SELECTORS,
+      label: /^provide a menu link$/i
+    },
+    {
+      key: 'menu_link_title',
+      selectors: ['#edit-menu-title', 'input[name="menu[title]"]'],
+      label: /^menu link title$/i
+    },
+    {
+      key: 'parent_link',
+      selectors: ['#edit-menu-menu-parent', 'select[name="menu[menu_parent]"]'],
+      label: /^parent link$/i
+    },
+    {
+      key: 'weight',
+      selectors: ['#edit-menu-weight', 'input[name="menu[weight]"]', 'select[name="menu[weight]"]'],
+      label: /^weight$/i,
+      // A bare "Weight" label also exists elsewhere on node forms; only trust
+      // a label match inside the menu settings group.
+      labelScope: '#edit-menu, [data-drupal-selector="edit-menu"], .menu-link-form'
+    },
+    {
+      key: 'enable_in_menu',
+      selectors: [
+        'input[name="menu[menu_enabled]"]',
+        'input[name="menu[link_enabled]"]',
+        'input[name="menu[visible]"]'
+      ],
+      label: /^enable in menu$/i
+    },
+    {
+      key: 'auto_url_alias',
+      selectors: PATHAUTO_SELECTORS,
+      label: /^generate automatic url alias$/i
+    },
+    {
+      key: 'url_alias',
+      selectors: ['#edit-path-0-alias', 'input[name="path[0][alias]"]', 'input[name="path[alias]"]'],
+      label: /^url alias$/i
+    }
+  ];
+
+  function readNodeSettings(doc) {
+    const settings = {};
+    for (const f of NODE_SETTING_FIELDS) {
+      let el = findControl(doc, f.selectors, null);
+      if (!el && f.label) {
+        let root = doc;
+        if (f.labelScope) {
+          try {
+            root = doc.querySelector(f.labelScope);
+          } catch (e) {
+            root = null;
+          }
+        }
+        if (root) el = findControlByLabel(root, f.label);
+      }
+      settings[f.key] = controlValue(el);
+    }
+    return settings;
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg.type === 'CAPTURE_NODE_SETTINGS') {
+      try {
+        const settings = readNodeSettings(document);
+        const isEditForm = settings.title !== null || !!document.querySelector('form.node-form, form[id^="node-"]');
+        sendResponse({
+          ok: isEditForm,
+          settings,
+          url: window.location.href,
+          notes: isEditForm ? '' : 'not a node edit form (no access, or redirected)'
+        });
+      } catch (e) {
+        sendResponse({ ok: false, settings: null, notes: String(e) });
+      }
+      return;
+    }
+
     if (msg.type === 'ASSIGN_TEAM') {
       (async () => {
         let result = { status: 'error', notes: 'assign handler did not finish' };
@@ -474,6 +678,20 @@
           if (targetCb.checked) {
             respond({ status: 'already_set', notes: 'page team already selected' });
             return;
+          }
+
+          // Saving would be a real write — refuse if Drupal would rebuild the
+          // menu link or URL alias as a side effect.
+          if (msg.skipMenuRiskPages !== false) {
+            const risks = getPageSaveRisks(document);
+            if (risks.length) {
+              respond({
+                status: 'skipped_menu_risk',
+                notes: `not saved — ${risks.join(' + ')}; saving would let Drupal rebuild it`,
+                alias: getCurrentAlias(document)
+              });
+              return;
+            }
           }
           openContainingDetails(targetCb);
           ensureCheckboxChecked(targetCb);

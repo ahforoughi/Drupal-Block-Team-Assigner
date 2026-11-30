@@ -18,6 +18,7 @@ const testRunBtn = document.getElementById('testRunBtn');
 const fullRunBtn = document.getElementById('fullRunBtn');
 const downloadLogBtn = document.getElementById('downloadLogBtn');
 const downloadOutputBtn = document.getElementById('downloadOutputBtn');
+const downloadSettingsBtn = document.getElementById('downloadSettingsBtn');
 const stopRunBtn = document.getElementById('stopRunBtn');
 const renderWaitMsInput = document.getElementById('renderWaitMs');
 const fileSummaryEl = document.getElementById('fileSummary');
@@ -26,6 +27,7 @@ const runBadge = document.getElementById('runBadge');
 const tabSelect = document.getElementById('tabSelect');
 const refreshTabsBtn = document.getElementById('refreshTabsBtn');
 const assignPageTeamCheckbox = document.getElementById('assignPageTeam');
+const captureNodeSettingsCheckbox = document.getElementById('captureNodeSettings');
 
 const targetsBody = document.getElementById('targetsBody');
 const saveTargetsBtn = document.getElementById('saveTargetsBtn');
@@ -368,6 +370,7 @@ async function saveRunOptionsToStorage() {
   await chrome.storage.local.set({
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
     assignPageTeam: !!assignPageTeamCheckbox.checked,
+    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
     guardrailAllowedOrigin: g.allowedOrigin,
     guardrailPathPrefix: g.pathPrefix,
     guardrailMaxPages: g.maxPages,
@@ -383,10 +386,29 @@ async function saveRunOptionsToStorage() {
   });
 }
 
+/**
+ * The page-team option used to default ON and was persisted, so existing
+ * installs carry `assignPageTeam: true`. Saving a node lets Drupal rebuild its
+ * menu link and URL alias, so force it back off once, then never again.
+ */
+async function migratePageTeamDefaultOff() {
+  const key = 'pageTeamSafetyMigrationV1';
+  const { [key]: done } = await chrome.storage.local.get(key);
+  if (done) return;
+  await chrome.storage.local.set({ assignPageTeam: false, [key]: true });
+  appendActivityLine({
+    level: 'warn',
+    message: '"Also set each page\'s team" turned off',
+    details: 'Safety update — saving a page can rebuild its menu link and URL. Re-enable it only if you need it.',
+    timestamp: new Date().toISOString()
+  });
+}
+
 async function loadRunOptionsFromStorage() {
   const data = await chrome.storage.local.get([
     'renderWaitMs',
     'assignPageTeam',
+    'captureNodeSettings',
     'guardrailAllowedOrigin',
     'guardrailPathPrefix',
     'guardrailMaxPages',
@@ -402,6 +424,9 @@ async function loadRunOptionsFromStorage() {
   ]);
   if (typeof data.renderWaitMs === 'number') renderWaitMsInput.value = String(data.renderWaitMs);
   if (typeof data.assignPageTeam === 'boolean') assignPageTeamCheckbox.checked = data.assignPageTeam;
+  if (typeof data.captureNodeSettings === 'boolean') {
+    captureNodeSettingsCheckbox.checked = data.captureNodeSettings;
+  }
   if (typeof data.guardrailAllowedOrigin === 'string' && data.guardrailAllowedOrigin) {
     allowedOriginInput.value = data.guardrailAllowedOrigin;
   } else {
@@ -479,6 +504,7 @@ async function pushPagesToBackground() {
     targetTabId: getSelectedTabId(),
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
     assignPageTeam: !!assignPageTeamCheckbox.checked,
+    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
     ...g
   });
 }
@@ -492,6 +518,7 @@ function buildStartRunMessage(mode, limit) {
     targetTabId: getSelectedTabId(),
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
     assignPageTeam: !!assignPageTeamCheckbox.checked,
+    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
     ...g
   };
 }
@@ -524,8 +551,15 @@ function isEntryOk(e) {
   return e.status === 'success' || e.status === 'already_set';
 }
 
+/** Guardrail declined it on purpose — report it, but never as a failure. */
+function isEntrySkipped(e) {
+  return e.status === 'skipped_menu_risk' || e.status === 'skipped_wrong_node';
+}
+
 function entryType(e) {
   if (e.status === 'skipped_invalid_url') return 'skip';
+  if (e.status === 'skipped_menu_risk' || e.status === 'skipped_wrong_node') return 'guard';
+  if (e.block_label === '(page settings)') return 'settings';
   if (e.block_label === '(page team)') return 'page';
   return 'block';
 }
@@ -538,23 +572,28 @@ function resetAnalytics() {
 
 function recomputeAnalytics() {
   const blocks = runEntries.filter((e) => entryType(e) === 'block');
-  const failures = runEntries.filter((e) => !isEntryOk(e));
+  // Guardrail skips are listed under "needs attention" but are not failures.
+  const failures = runEntries.filter((e) => !isEntryOk(e) && !isEntrySkipped(e));
+  const skips = runEntries.filter(isEntrySkipped);
+  const attention = failures.concat(skips);
 
   statPages.textContent = String(scannedPageUrls.size);
   statBlocks.textContent = String(blocks.length);
   statOk.textContent = String(runEntries.filter(isEntryOk).length);
   statFail.textContent = String(failures.length);
 
-  failuresHeading.textContent = failures.length
-    ? `Needs attention (${failures.length})`
+  failuresHeading.textContent = attention.length
+    ? `Needs attention (${attention.length})`
     : 'Needs attention';
-  copyFailuresBtn.disabled = failures.length === 0;
-  renderFailures(failures);
+  copyFailuresBtn.disabled = attention.length === 0;
+  renderFailures(attention);
 }
 
 function failureChip(type) {
   if (type === 'skip') return { cls: 'type-skip', text: 'Skipped' };
+  if (type === 'guard') return { cls: 'type-guard', text: 'Not saved' };
   if (type === 'page') return { cls: 'type-page', text: 'Page team' };
+  if (type === 'settings') return { cls: 'type-settings', text: 'Page settings' };
   return { cls: 'type-block', text: 'Block' };
 }
 
@@ -586,12 +625,18 @@ function makeFailureRow(e) {
   const labelText =
     type === 'skip'
       ? 'Page skipped (outside allowed site)'
-      : type === 'page'
-        ? 'Page team not set'
-        : `Block: ${e.block_label || 'unknown'}`;
+      : type === 'guard'
+        ? 'Page team not set — page left untouched on purpose'
+        : type === 'settings'
+          ? e.status === 'node_settings_changed'
+            ? 'Page settings CHANGED during the run'
+            : 'Could not read page settings'
+          : type === 'page'
+          ? 'Page team not set'
+          : `Block: ${e.block_label || 'unknown'}`;
   title.textContent = `${labelText} — `;
   const statusSpan = document.createElement('span');
-  statusSpan.className = 'failure-status';
+  statusSpan.className = type === 'guard' ? 'failure-status neutral' : 'failure-status';
   statusSpan.textContent = e.status;
   title.appendChild(statusSpan);
   main.appendChild(title);
@@ -600,7 +645,9 @@ function makeFailureRow(e) {
   links.className = 'failure-links';
   if (e.page_url) links.appendChild(makeLink(e.page_url, 'Open page'));
   if (e.block_edit_url && e.block_edit_url !== e.page_url) {
-    links.appendChild(makeLink(e.block_edit_url, type === 'page' ? 'Open edit form' : 'Open block'));
+    const editLabel =
+      type === 'page' || type === 'guard' || type === 'settings' ? 'Open edit form' : 'Open block';
+    links.appendChild(makeLink(e.block_edit_url, editLabel));
   }
   if (links.childNodes.length) main.appendChild(links);
 
@@ -632,16 +679,30 @@ function renderFailures(failures) {
 
 /* ─── output.csv (live file + on-demand download) ─────────────────────── */
 
+const NODE_SETTING_KEYS = [
+  'title',
+  'provide_menu_link',
+  'menu_link_title',
+  'parent_link',
+  'weight',
+  'enable_in_menu',
+  'auto_url_alias',
+  'url_alias'
+];
+const OUTPUT_CSV_KEYS = [
+  'page_title',
+  'page_url',
+  'page_team',
+  'blocks_no_team_before',
+  'blocks_no_team_after',
+  'page_team_status',
+  'node_settings_status',
+  'node_changes',
+  ...NODE_SETTING_KEYS.flatMap((k) => [`${k}_before`, `${k}_after`])
+];
+
 function formatOutputCsvRow(row) {
-  const keys = [
-    'page_title',
-    'page_url',
-    'page_team',
-    'blocks_no_team_before',
-    'blocks_no_team_after',
-    'page_team_status'
-  ];
-  return keys
+  return OUTPUT_CSV_KEYS
     .map((k) => {
       const raw = row && row[k] != null ? row[k] : '';
       return `"${String(raw).replace(/"/g, '""')}"`;
@@ -651,8 +712,7 @@ function formatOutputCsvRow(row) {
 
 async function writeOutputCsvToFile() {
   if (!outputFileHandle) return;
-  const header =
-    'page_title,page_url,page_team,blocks_no_team_before,blocks_no_team_after,page_team_status';
+  const header = OUTPUT_CSV_KEYS.join(',');
   const lines = [header, ...outputCsvRows.map(formatOutputCsvRow)];
   try {
     const writable = await outputFileHandle.createWritable();
@@ -694,6 +754,7 @@ setOutputFileBtn.addEventListener('click', async () => {
 
 renderWaitMsInput.addEventListener('change', () => saveRunOptionsToStorage());
 assignPageTeamCheckbox.addEventListener('change', () => saveRunOptionsToStorage());
+captureNodeSettingsCheckbox.addEventListener('change', () => saveRunOptionsToStorage());
 
 [
   allowedOriginInput,
@@ -792,6 +853,7 @@ testRunBtn.addEventListener('click', async () => {
   syncTargetsFromTable();
   if (!pages.length) return;
   outputCsvRows = [];
+  downloadSettingsBtn.disabled = true;
   resetAnalytics();
   await pushPagesToBackground();
   chrome.runtime.sendMessage(buildStartRunMessage('test', 1));
@@ -803,6 +865,7 @@ fullRunBtn.addEventListener('click', async () => {
   syncTargetsFromTable();
   if (!pages.length) return;
   outputCsvRows = [];
+  downloadSettingsBtn.disabled = true;
   resetAnalytics();
   await pushPagesToBackground();
   chrome.runtime.sendMessage(buildStartRunMessage('full'));
@@ -812,6 +875,10 @@ fullRunBtn.addEventListener('click', async () => {
 
 downloadLogBtn.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'DOWNLOAD_LOG' });
+});
+
+downloadSettingsBtn.addEventListener('click', () => {
+  chrome.runtime.sendMessage({ type: 'DOWNLOAD_NODE_SETTINGS' });
 });
 
 downloadOutputBtn.addEventListener('click', () => {
@@ -826,7 +893,9 @@ copyFailuresBtn.addEventListener('click', async () => {
   const failures = runEntries.filter((e) => !isEntryOk(e));
   if (!failures.length) return;
   const lines = failures.map((e) => {
-    const kind = entryType(e) === 'page' ? 'Page team' : entryType(e) === 'skip' ? 'Skipped' : e.block_label || 'Block';
+    const t = entryType(e);
+    const kind =
+      t === 'page' ? 'Page team' : t === 'guard' ? 'Not saved (guardrail)' : t === 'skip' ? 'Skipped' : e.block_label || 'Block';
     const parts = [e.status, kind, e.page_url];
     if (e.block_edit_url && e.block_edit_url !== e.page_url) parts.push(e.block_edit_url);
     if (e.notes) parts.push(`(${e.notes})`);
@@ -937,6 +1006,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
   if (msg.type === 'PAGE_SUMMARY_UPDATE' && msg.summary) {
     outputCsvRows.push(msg.summary);
+    downloadSettingsBtn.disabled = false;
     if (msg.summary.page_url) scannedPageUrls.add(msg.summary.page_url);
     recomputeAnalytics();
     writeOutputCsvToFile();
@@ -946,6 +1016,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     setRunningState(false);
     downloadLogBtn.disabled = total === 0;
     downloadOutputBtn.disabled = pageCount === 0;
+    downloadSettingsBtn.disabled = pageCount === 0;
     const pagesPart = typeof pageCount === 'number' ? `${pageCount} page(s), ` : '';
     appendActivityLine({
       level: 'success',
@@ -959,6 +1030,7 @@ chrome.runtime.onMessage.addListener((msg) => {
 
 (async function init() {
   await loadActivityLogFromSession();
+  await migratePageTeamDefaultOff();
   await loadRunOptionsFromStorage();
   await refreshTabList();
   renderTargetsTable([]);

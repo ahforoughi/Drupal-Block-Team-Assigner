@@ -1,109 +1,78 @@
 # Drupal Block Team Assigner
 
-A Chrome extension that bulk-assigns Drupal teams to blocks that are missing one. Load a simple CSV — one page URL and its team per row — review the list in an editable table, and the extension navigates each page, assigns that team to its teamless blocks (and optionally to the page itself), and exports before/after reports.
+Chrome extension that assigns Drupal teams to blocks (and optionally pages) in bulk from a CSV. Works on any `https://*.ucalgary.ca` site, one site per run.
 
 ## Install
 
-1. Open `chrome://extensions` in Chrome.
-2. Enable **Developer mode** (top-right toggle).
-3. Click **Load unpacked** and select the `extension/` folder from this repo.
-4. Open your Drupal site in a browser tab and log in with permissions to edit blocks.
+1. Open `chrome://extensions` and turn on **Developer mode**.
+2. Click **Load unpacked** and select the `extension/` folder.
+3. After updating the code, click ↻ on the extension and reload your Drupal tab.
 
-### Which sites it runs on
+## Use
 
-Out of the box the extension works on **any `https://*.ucalgary.ca` site** (arts, outdoor-centre, other faculty Drupal sites — all covered by one build). Each batch is scoped to a single site by the **Allowed site** guardrail, which is filled in automatically from the tab you pick (override it under **Advanced settings**). Pages on other sites are logged as `skipped_invalid_url`.
-
-To run on a domain outside `ucalgary.ca`, edit `extension/manifest.json` — add your origin (e.g. `https://your-site.example.com/*`) to both `host_permissions` and `content_scripts.matches` — then reload the extension. The dashboard Target-tab list also filters to `*.ucalgary.ca`; widen `TAB_QUERY_URL` / `isSupportedTabUrl` in `extension/dashboard.js` to include the new domain.
-
-## How it works
-
-```
-For each page in your CSV:
-  1. Navigate the target tab to the page URL
-  2. Scan for blocks without a team
-  3. For each block: open the edit form, check the matching team checkbox, save
-  4. (Optional) Open the page's own Edit form and set the same team on the page
-  5. Re-scan and record before/after counts
-  6. Move to the next page
-```
-
-**Also set the page's team** (dashboard toggle, on by default): after a page's blocks
-are assigned, the extension opens the node's **Edit** tab, finds the **Teams** field,
-and checks the same team it used for that page's blocks, then saves. This keeps a page
-and its blocks on the same team. The per-page result is recorded in the
-`page_team_status` column of `output.csv`. Turn the toggle off to leave pages untouched
-and only assign block teams.
-
-**Team resolution:** each page gets the **one team** listed next to it in your CSV (or in the editable **Targets** table). There are no URL rules — what you see in the table is what gets assigned. A page with a blank team is logged as `no_rule_match` and skipped.
-
-`team_name` values must match the Drupal checkbox label exactly (e.g. `ARTS - 1`, not "Faculty of Arts").
-
-The extension processes one page at a time. The service worker uses `chrome.alarms` to stay alive across long runs and persists state so it can resume after MV3 restarts.
-
-## Usage
-
-1. Click the extension icon to open the **Dashboard** tab.
-2. In another tab, open your Drupal site and log in.
-3. **Load your list** — choose a CSV (or click *add the selected tab as a row*).
-4. **Pick the site tab** — select that Drupal tab (click **Refresh** if needed). The *Allowed site* guardrail is filled in from it automatically.
-5. **Review the Targets** table on the right. Edit any URL or team inline, click **Save targets** to keep changes (or **Download cleaned CSV**).
-6. **Run** — **Test (1 page)** does the first page/first block as a safe check; **Run all pages** processes everything.
-7. Watch the **Results** panel update live — pages scanned, blocks processed, succeeded, and failed. Anything that didn't succeed appears under **Needs attention** with **Open page** / **Open block** links and the reason; use **Copy failed links** to grab them all.
-8. When done, **Download results** (per-page summary) and **Download detailed log** (per-block detail).
-
-### Input CSV
-
-One row per page: the page URL, a comma, then the team name. **One team per URL.** A header row is optional, and spaces/quotes around values are cleaned up automatically on load — so all of these work:
+1. Log in to your Drupal site in one tab, then click the extension icon to open the dashboard.
+2. **Load your list**: a CSV with one URL and one team per row. Review or edit it in the **Targets** table.
+3. **Pick the site tab.** The allowed site fills in automatically.
+4. **Test (1 page)** first, then **Run all pages**. Test is a real run on the first page: it can save one block, and the page too if that option is on.
+5. Check **Results → Needs attention**, then download the reports.
 
 ```csv
 page_url,team_name
 https://arts.ucalgary.ca/english, ENGL - 13
-"https://arts.ucalgary.ca/history",HIST - 29
-https://arts.ucalgary.ca/drama
 ```
 
-| Column | Required | Description |
-|--------|----------|-------------|
-| Page URL | Yes | Full URL of the Drupal page (first field) |
-| Team name | No | The single team for that page (everything after the first comma). Blank = page is skipped. |
+Team names must match the Drupal checkbox label exactly. Rows with a blank team are skipped.
 
-After loading, the CSV appears in the **Targets** table where you can fix any row before running.
+## Options
 
-### Output
+**Check page settings before & after** (on by default): see below.
 
-- **run_log.csv** — one row per block: URL, block label, team, status (`success`, `already_set`, `no_rule_match`, `team_option_not_found`, `error`), notes, timestamp. Page-team assignments appear as rows with the block label `(page team)`.
-- **output.csv** — one row per page: title, URL, resolved team, blocks without team before/after, and `page_team_status` (the result of setting the page's own team: `success`, `already_set`, `team_option_not_found`, `no_edit_url`, `no_rule_match`, `error`, or blank when the toggle is off).
+**Also set each page's own team** (off by default): saves the whole page, which can make Drupal restore a menu link or rebuild the URL. Not saved when:
 
-## Prepare CSV from a Drupal export
+- "Provide a menu link" or "Generate automatic URL alias" is on (`skipped_menu_risk`).
+- The URL alias doesn't match the end of the page URL (`skipped_wrong_node`; needs the settings check on).
 
-If your source data uses different columns (e.g. `url location`, `page title`):
+## Page settings before / after
 
-```bash
-python3 make_extension_input_csv.py \
-  --input your_export.csv \
-  --rules extension/rules_default.json \
-  --output pages_for_extension.csv \
-  --dedupe
-```
+For each page, the extension opens the Edit form before and after processing, without saving it, and compares:
 
-## Alternative: Playwright script
+Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias
 
-For environments where a Chrome extension isn't practical:
+Click **Download page settings (before / after)**, during or after a run, to get `page_settings.csv` with one row per page per field:
 
-```bash
-pip install -r requirements.txt
-playwright install chromium
-cp config.example.json config.json   # edit with your site URLs
-python3 run_blocks_browser.py        # add --test for a dry run
-```
+| page_url | page_settings_status | page_team_status | field | before | after | changed |
+|---|---|---|---|---|---|---|
+| …/page | unchanged | already_set | Weight | -78 | -78 | no |
+| …/other-page | changed | success | Menu link title | Contacts | Contact us | **YES** |
 
-Opens Chromium, waits for you to log in, then runs the same assignment flow.
+- Also included: `page_title` and `page_edit_url`.
+- Filter `changed = YES` to see every difference. `pending` means there is no "after" value yet.
+- A page with no snapshot gets one row with the reason (`no_edit_url`, `capture_failed`).
+
+**Limits**
+
+- Compares the form fields, not the page's public URL. On arts, nested pages show only the last URL segment in **URL alias** (e.g. `contacts`), so a duplicated parent path may not show up as a change.
+- Several pages can share an alias such as `contacts`, so the alias match can't always detect a wrong page.
+- Compares only right before and right after a page is processed. Earlier or later changes aren't seen, and someone else's edit in between would show up.
+
+## Reports
+
+| File | Contents |
+|---|---|
+| `page_settings.csv` | Before/after per page per field |
+| `output.csv` | One row per page: block counts, page-team status, before/after columns |
+| `run_log.csv` | One row per action: status and notes |
 
 ## Troubleshooting
 
 | Problem | Fix |
-|---------|-----|
-| "Receiving end does not exist" | Reload the extension, refresh the target tab, confirm the URL matches `manifest.json`. |
-| Blocks not found | Increase **Render wait (ms)** in the dashboard (try 2000–3000 ms). |
-| `team_option_not_found` | Verify `team_name` matches the checkbox label in the block edit form. |
-| Run stops mid-batch | Check the Activity log for auto-pause reasons. The extension auto-pauses when error rates spike; you can resume or adjust thresholds in **Guardrails**. |
+|---|---|
+| "Receiving end does not exist" | Reload the extension, then the Drupal tab |
+| Blocks not found | Increase **Render wait (ms)** to 2000–3000 |
+| `team_option_not_found` | Match the team name to the checkbox label |
+| Run auto-paused | See the reason in Activity; adjust the limits in Advanced settings |
+
+## Other tools
+
+- `make_extension_input_csv.py`: converts a Drupal export to the input CSV (`--help` for options).
+- `run_blocks_browser.py`: Playwright alternative. Run `pip install -r requirements.txt && playwright install chromium`, copy `config.example.json` to `config.json`, then run it.
