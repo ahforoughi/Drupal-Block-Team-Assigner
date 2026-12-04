@@ -26,8 +26,14 @@ const rowSummaryEl = document.getElementById('rowSummary');
 const runBadge = document.getElementById('runBadge');
 const tabSelect = document.getElementById('tabSelect');
 const refreshTabsBtn = document.getElementById('refreshTabsBtn');
-const assignPageTeamCheckbox = document.getElementById('assignPageTeam');
-const captureNodeSettingsCheckbox = document.getElementById('captureNodeSettings');
+const runModeSelect = document.getElementById('runMode');
+const testHint = document.getElementById('testHint');
+const RUN_MODES = ['blocks', 'capture', 'page_safe', 'page_override'];
+const OVERRIDE_VERIFIED_KEY = 'overrideVerifiedOriginsV1';
+/** Sites where an override 1-page test saved a page cleanly; unlocks Run all. */
+let overrideVerifiedOrigins = {};
+/** Mode and kind of the run in progress, to judge the result at RUN_COMPLETE. */
+let currentRun = null;
 
 const targetsBody = document.getElementById('targetsBody');
 const saveTargetsBtn = document.getElementById('saveTargetsBtn');
@@ -342,6 +348,7 @@ async function syncAllowedOriginFromTab() {
     if (u.protocol === 'https:') {
       allowedOriginInput.value = `${u.protocol}//${u.host}`;
       await saveRunOptionsToStorage();
+      refreshToolbar();
     }
   } catch {
     /* ignore */
@@ -369,8 +376,7 @@ async function saveRunOptionsToStorage() {
   const g = buildGuardrailPayload();
   await chrome.storage.local.set({
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
-    assignPageTeam: !!assignPageTeamCheckbox.checked,
-    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
+    runMode: getRunMode(),
     guardrailAllowedOrigin: g.allowedOrigin,
     guardrailPathPrefix: g.pathPrefix,
     guardrailMaxPages: g.maxPages,
@@ -387,28 +393,55 @@ async function saveRunOptionsToStorage() {
 }
 
 /**
- * The page-team option used to default ON and was persisted, so existing
- * installs carry `assignPageTeam: true`. Saving a node lets Drupal rebuild its
- * menu link and URL alias, so force it back off once, then never again.
+ * Run modes replace the old "set page team" / "check page settings"
+ * checkboxes. Everyone starts in Block assignment — the mode that never saves
+ * pages — whatever the old checkboxes said.
  */
-async function migratePageTeamDefaultOff() {
-  const key = 'pageTeamSafetyMigrationV1';
+async function migrateToRunModes() {
+  const key = 'runModesMigrationV1';
   const { [key]: done } = await chrome.storage.local.get(key);
   if (done) return;
-  await chrome.storage.local.set({ assignPageTeam: false, [key]: true });
+  await chrome.storage.local.remove(['assignPageTeam', 'captureNodeSettings']);
+  await chrome.storage.local.set({ runMode: 'blocks', [key]: true });
   appendActivityLine({
     level: 'warn',
-    message: '"Also set each page\'s team" turned off',
-    details: 'Safety update — saving a page can rebuild its menu link and URL. Re-enable it only if you need it.',
+    message: 'New: choose what each run does under "Choose what to do"',
+    details: 'Runs now do one job each. Starting in Block assignment, which never saves pages.',
     timestamp: new Date().toISOString()
   });
+}
+
+function getRunMode() {
+  return RUN_MODES.includes(runModeSelect.value) ? runModeSelect.value : 'blocks';
+}
+
+function currentOrigin() {
+  return (allowedOriginInput.value || '').trim().replace(/\/+$/, '');
+}
+
+function isOverrideLocked() {
+  return getRunMode() === 'page_override' && !overrideVerifiedOrigins[currentOrigin()];
+}
+
+function updateModeUi() {
+  const mode = getRunMode();
+  document.querySelectorAll('.mode-hint').forEach((el) => {
+    el.classList.toggle('active', el.dataset.mode === mode);
+  });
+  testHint.textContent =
+    mode === 'blocks'
+      ? 'Test does the first page, first block only — a safe check before running everything.'
+      : mode === 'capture'
+        ? 'Test reads the first page only.'
+        : 'Test does the first page only. It can save that page.';
+  refreshToolbar();
 }
 
 async function loadRunOptionsFromStorage() {
   const data = await chrome.storage.local.get([
     'renderWaitMs',
-    'assignPageTeam',
-    'captureNodeSettings',
+    'runMode',
+    OVERRIDE_VERIFIED_KEY,
     'guardrailAllowedOrigin',
     'guardrailPathPrefix',
     'guardrailMaxPages',
@@ -423,10 +456,12 @@ async function loadRunOptionsFromStorage() {
     'anomalyWindowSize'
   ]);
   if (typeof data.renderWaitMs === 'number') renderWaitMsInput.value = String(data.renderWaitMs);
-  if (typeof data.assignPageTeam === 'boolean') assignPageTeamCheckbox.checked = data.assignPageTeam;
-  if (typeof data.captureNodeSettings === 'boolean') {
-    captureNodeSettingsCheckbox.checked = data.captureNodeSettings;
-  }
+  // Default (and anything unknown, incl. installs from before run modes) is
+  // the mode that never saves pages.
+  runModeSelect.value = RUN_MODES.includes(data.runMode) ? data.runMode : 'blocks';
+  const verified = data[OVERRIDE_VERIFIED_KEY];
+  overrideVerifiedOrigins = verified && typeof verified === 'object' ? verified : {};
+  updateModeUi();
   if (typeof data.guardrailAllowedOrigin === 'string' && data.guardrailAllowedOrigin) {
     allowedOriginInput.value = data.guardrailAllowedOrigin;
   } else {
@@ -503,8 +538,7 @@ async function pushPagesToBackground() {
     inputFileName,
     targetTabId: getSelectedTabId(),
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
-    assignPageTeam: !!assignPageTeamCheckbox.checked,
-    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
+    runMode: getRunMode(),
     ...g
   });
 }
@@ -517,15 +551,18 @@ function buildStartRunMessage(mode, limit) {
     limit: mode === 'test' ? limit || 1 : undefined,
     targetTabId: getSelectedTabId(),
     renderWaitMs: Math.max(0, parseInt(renderWaitMsInput.value, 10) || 0),
-    assignPageTeam: !!assignPageTeamCheckbox.checked,
-    captureNodeSettings: !!captureNodeSettingsCheckbox.checked,
+    runMode: getRunMode(),
     ...g
   };
 }
 
 function refreshToolbar() {
   testRunBtn.disabled = isRunning || !pages.length;
-  fullRunBtn.disabled = isRunning || !pages.length;
+  const locked = isOverrideLocked();
+  fullRunBtn.disabled = isRunning || !pages.length || locked;
+  fullRunBtn.title = locked
+    ? 'Run a clean override Test (1 page) on this site first.'
+    : '';
   stopRunBtn.disabled = !isRunning;
   runBadge.textContent = isRunning ? 'Running' : 'Ready';
   runBadge.classList.toggle('running', isRunning);
@@ -553,12 +590,16 @@ function isEntryOk(e) {
 
 /** Guardrail declined it on purpose — report it, but never as a failure. */
 function isEntrySkipped(e) {
-  return e.status === 'skipped_menu_risk' || e.status === 'skipped_wrong_node';
+  return (
+    e.status === 'skipped_menu_risk' ||
+    e.status === 'skipped_wrong_node' ||
+    e.status === 'skipped_no_snapshot'
+  );
 }
 
 function entryType(e) {
   if (e.status === 'skipped_invalid_url') return 'skip';
-  if (e.status === 'skipped_menu_risk' || e.status === 'skipped_wrong_node') return 'guard';
+  if (isEntrySkipped(e)) return 'guard';
   if (e.block_label === '(page settings)') return 'settings';
   if (e.block_label === '(page team)') return 'page';
   return 'block';
@@ -756,8 +797,11 @@ setOutputFileBtn.addEventListener('click', async () => {
 /* ─── option change listeners ─────────────────────────────────────────── */
 
 renderWaitMsInput.addEventListener('change', () => saveRunOptionsToStorage());
-assignPageTeamCheckbox.addEventListener('change', () => saveRunOptionsToStorage());
-captureNodeSettingsCheckbox.addEventListener('change', () => saveRunOptionsToStorage());
+runModeSelect.addEventListener('change', () => {
+  updateModeUi();
+  saveRunOptionsToStorage();
+});
+allowedOriginInput.addEventListener('change', () => refreshToolbar());
 
 [
   allowedOriginInput,
@@ -852,9 +896,29 @@ addCurrentTabBtn.addEventListener('click', async () => {
   }
 });
 
+function confirmPageSaving(kind) {
+  const mode = getRunMode();
+  if (mode === 'page_override') {
+    return window.confirm(
+      `Page assignment (override) — ${kind}\n\n` +
+        'This SAVES pages, including ones with "Provide a menu link" or "Generate automatic URL alias" on. ' +
+        'Drupal may re-create deleted menu links or rebuild URLs, and that cannot be undone automatically.\n\n' +
+        'The run pauses at the first page whose settings or URL changed. Continue?'
+    );
+  }
+  if (mode === 'page_safe') {
+    return window.confirm(
+      `Page assignment (safe) — ${kind}\n\nThis saves pages that have no menu link and no automatic URL alias. Continue?`
+    );
+  }
+  return true;
+}
+
 testRunBtn.addEventListener('click', async () => {
   syncTargetsFromTable();
   if (!pages.length) return;
+  if (!confirmPageSaving('test, 1 page')) return;
+  currentRun = { mode: getRunMode(), kind: 'test', origin: currentOrigin() };
   outputCsvRows = [];
   downloadSettingsBtn.disabled = true;
   resetAnalytics();
@@ -867,6 +931,9 @@ testRunBtn.addEventListener('click', async () => {
 fullRunBtn.addEventListener('click', async () => {
   syncTargetsFromTable();
   if (!pages.length) return;
+  if (isOverrideLocked()) return;
+  if (!confirmPageSaving(`all ${pages.length} pages`)) return;
+  currentRun = { mode: getRunMode(), kind: 'full', origin: currentOrigin() };
   outputCsvRows = [];
   downloadSettingsBtn.disabled = true;
   resetAnalytics();
@@ -1017,6 +1084,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'RUN_COMPLETE') {
     const { total, pageCount, successCount, errorCount } = msg;
     setRunningState(false);
+    maybeUnlockOverride();
     downloadLogBtn.disabled = total === 0;
     downloadOutputBtn.disabled = pageCount === 0;
     downloadSettingsBtn.disabled = pageCount === 0;
@@ -1029,11 +1097,45 @@ chrome.runtime.onMessage.addListener((msg) => {
   }
 });
 
+/**
+ * Override Run all unlocks per site only after a 1-page override test that
+ * really saved a page and found its settings and URL unchanged.
+ */
+function maybeUnlockOverride() {
+  const run = currentRun;
+  currentRun = null;
+  if (!run || run.mode !== 'page_override' || run.kind !== 'test' || !run.origin) return;
+  const clean =
+    outputCsvRows.length > 0 &&
+    outputCsvRows.every((r) => r.node_settings_status === 'unchanged') &&
+    outputCsvRows.some((r) => r.page_team_status === 'success');
+  if (!clean) {
+    appendActivityLine({
+      level: 'warn',
+      message: 'Override Run all still locked for this site',
+      details:
+        'Needs a 1-page test that saved a page (page team "success") with settings and URL unchanged. ' +
+        'Pick a page that does not have the team yet.',
+      timestamp: new Date().toISOString()
+    });
+    return;
+  }
+  overrideVerifiedOrigins[run.origin] = new Date().toISOString();
+  chrome.storage.local.set({ [OVERRIDE_VERIFIED_KEY]: overrideVerifiedOrigins }).catch(() => {});
+  appendActivityLine({
+    level: 'success',
+    message: `Override Run all unlocked for ${run.origin}`,
+    details: 'The test saved a page and its settings and URL did not change.',
+    timestamp: new Date().toISOString()
+  });
+  refreshToolbar();
+}
+
 /* ─── init ────────────────────────────────────────────────────────────── */
 
 (async function init() {
   await loadActivityLogFromSession();
-  await migratePageTeamDefaultOff();
+  await migrateToRunModes();
   await loadRunOptionsFromStorage();
   await refreshTabList();
   renderTargetsTable([]);

@@ -7,17 +7,33 @@ let cancelRequested = false;
 let runTabId = null;
 let renderWaitMs = 1200;
 /**
- * When true, also set the page/node's own team to match its blocks' team.
- * Off by default: saving a node makes Drupal re-assert its menu link and
- * regenerate its URL alias, so this must be an explicit opt-in.
+ * What a run does — exactly one job per run:
+ *  blocks        assign teams to the page's blocks (never opens the page Edit form)
+ *  capture       read the page settings only (read-only)
+ *  page_safe     set the page's own team; skip pages with a menu link / auto alias
+ *  page_override set the page's own team on every page; pause at the first problem
  */
-let assignPageTeamEnabled = false;
-/**
- * When true, read the node edit form (title, menu settings, URL alias) before
- * and after each page is processed and report any difference. Read-only: the
- * form is opened and left without saving.
- */
-let captureNodeSettingsEnabled = true;
+const RUN_MODES = ['blocks', 'capture', 'page_safe', 'page_override'];
+let runMode = 'blocks';
+
+function modeFlags(mode) {
+  const m = RUN_MODES.includes(mode) ? mode : 'blocks';
+  return {
+    assignBlocks: m === 'blocks',
+    capture: m !== 'blocks',
+    captureOnly: m === 'capture',
+    assignPage: m === 'page_safe' || m === 'page_override',
+    skipRisky: m !== 'page_override',
+    pauseOnProblem: m === 'page_override'
+  };
+}
+
+const RUN_MODE_LABELS = {
+  blocks: 'Block assignment',
+  capture: 'Page setting capture (read-only)',
+  page_safe: 'Page assignment (safe)',
+  page_override: 'Page assignment (override)'
+};
 
 const ASSIGN_ALARM = 'assign_continue';
 const ASSIGN_BATCH_SIZE = 3;
@@ -56,7 +72,7 @@ function isAssignmentOk(status) {
 
 /** Deliberately not attempted — a guardrail declined it, not a failure. */
 function isAssignmentSkipped(status) {
-  if (status === 'skipped_wrong_node') return true;
+  if (status === 'skipped_wrong_node' || status === 'skipped_no_snapshot') return true;
   return status === 'skipped_menu_risk';
 }
 
@@ -290,8 +306,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       runTabId = null;
     }
     if (typeof msg.renderWaitMs === 'number') renderWaitMs = msg.renderWaitMs;
-    if (typeof msg.assignPageTeam === 'boolean') assignPageTeamEnabled = msg.assignPageTeam;
-    if (typeof msg.captureNodeSettings === 'boolean') captureNodeSettingsEnabled = msg.captureNodeSettings;
+    if (RUN_MODES.includes(msg.runMode)) runMode = msg.runMode;
     mergeGuardrailsFromMsg(msg);
     logEntries = [];
     pageSummaries = [];
@@ -321,10 +336,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (Number.isFinite(tid)) runTabId = tid;
         }
         if (typeof msg.renderWaitMs === 'number') renderWaitMs = msg.renderWaitMs;
-        if (typeof msg.assignPageTeam === 'boolean') assignPageTeamEnabled = msg.assignPageTeam;
-        if (typeof msg.captureNodeSettings === 'boolean') {
-          captureNodeSettingsEnabled = msg.captureNodeSettings;
-        }
+        if (RUN_MODES.includes(msg.runMode)) runMode = msg.runMode;
         mergeGuardrailsFromMsg(msg);
         const pageLimit = msg.mode === 'test' ? msg.limit || 1 : pages.length;
         const testFirstBlockOnly = msg.mode === 'test';
@@ -493,7 +505,9 @@ async function runPages(pageLimit, testFirstBlockOnly) {
   emitLog(
     'info',
     'Run started',
-    `${validPages.length} page(s), ${testFirstBlockOnly ? 'test (first block per page only)' : 'full (all blocks)'}, tab ${tabId}`
+    `${RUN_MODE_LABELS[runMode] || runMode} — ${validPages.length} page(s)${
+      testFirstBlockOnly && runMode === 'blocks' ? ', first block per page only' : ''
+    }, tab ${tabId}`
   );
 
   pageSummaries = [];
@@ -508,8 +522,7 @@ async function runPages(pageLimit, testFirstBlockOnly) {
     testFirstBlockOnly,
     tabId,
     renderWaitMs,
-    assignPageTeamEnabled,
-    captureNodeSettingsEnabled,
+    runMode,
     assignGapMs: guardrails.assignGapMs,
     postSaveWaitMs: guardrails.postSaveWaitMs,
     anomalyState: createAnomalyState(),
@@ -553,8 +566,7 @@ async function runNextChunk() {
     testFirstBlockOnly,
     tabId,
     renderWaitMs: rw,
-    assignPageTeamEnabled: pageTeamEnabled,
-    captureNodeSettingsEnabled: captureEnabled,
+    runMode: chunkMode,
     assignGapMs,
     postSaveWaitMs,
     anomalyState,
@@ -565,6 +577,44 @@ async function runNextChunk() {
     maxAssignmentsReached
   } = raw;
   pageSummaries = Array.isArray(rawPS) ? rawPS : [];
+  // A chunk saved before run modes existed has no runMode: treat it as blocks.
+  const flags = modeFlags(chunkMode);
+  const captureEnabled = flags.capture;
+
+  /** Override mode: pause after a page whose settings changed or can't be verified. */
+  async function pauseIfPageProblem(summary) {
+    if (!flags.pauseOnProblem || !summary) return false;
+    const st = summary.node_settings_status;
+    const saved = summary.page_team_status === 'success';
+    // Any change is a problem. "Couldn't verify" only matters if we saved.
+    const problem =
+      st === 'changed' || (saved && (st === 'public_url_unknown' || st === 'capture_failed'));
+    if (!problem) return false;
+    const reason = `Override paused after ${summary.page_url}: page settings ${st}${
+      summary.node_changes ? ` (${summary.node_changes})` : ''
+    }. Review it before resuming.`;
+    const pausedChunk = {
+      ...raw,
+      pi: pi + 1,
+      pageScanned: false,
+      currentBlocks: [],
+      bi: 0,
+      pageSummaries,
+      totalAssigned,
+      anomalyState,
+      maxAssignmentsReached
+    };
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.autoPausePhase2]: { reason, phase2Chunk: pausedChunk }
+    });
+    await chrome.storage.local.remove(STORAGE_KEYS.phase2Chunk);
+    try { await chrome.alarms.clear(ASSIGN_ALARM); } catch { /* ignore */ }
+    running = false;
+    await chrome.storage.local.remove(STORAGE_KEYS.runActive);
+    emitLog('error', 'Auto-paused', reason);
+    chrome.runtime.sendMessage({ type: 'AUTO_PAUSED_PHASE2', reason }).catch(() => {});
+    return true;
+  }
 
   /* ── outer loop: iterate pages ──────────────────────────────────── */
   while (pi < validPages.length && !maxAssignmentsReached) {
@@ -601,7 +651,7 @@ async function runNextChunk() {
           page_edit_url: pageEditUrl
         });
 
-        currentBlocks = buildPageBlocks(blocks, testFirstBlockOnly);
+        currentBlocks = flags.assignBlocks ? buildPageBlocks(blocks, testFirstBlockOnly) : [];
         bi = 0;
         pageScanned = true;
 
@@ -619,14 +669,17 @@ async function runNextChunk() {
         emitLog(
           'info',
           `Page ${pi + 1}/${validPages.length}: scanned`,
-          `${blocks.length} block(s), ${currentBlocks.length} to assign`
+          flags.assignBlocks
+            ? `${blocks.length} block(s), ${currentBlocks.length} to assign`
+            : `${blocks.length} block(s) — not touched in this mode`
         );
 
         if (!currentBlocks.length) {
           const skipSummary = pageSummaries[pageSummaries.length - 1];
           skipSummary.blocks_no_team_after = blocks.length;
           await maybeAssignPageTeam({
-            enabled: pageTeamEnabled,
+            enabled: flags.assignPage,
+          skipRisky: flags.skipRisky,
             tabId,
             page,
             summary: skipSummary,
@@ -634,8 +687,10 @@ async function runNextChunk() {
             postSaveWaitMs,
             renderWaitMs: rw
           });
-          if (captureEnabled) await captureNodeSettingsAfter(tabId, page, skipSummary, rw);
+          if (flags.captureOnly) markCaptured(skipSummary);
+          else if (captureEnabled) await captureNodeSettingsAfter(tabId, page, skipSummary, rw);
           emitPageSummary(skipSummary);
+          if (await pauseIfPageProblem(skipSummary)) return;
           pi++;
           pageScanned = false;
           currentBlocks = [];
@@ -833,7 +888,8 @@ async function runNextChunk() {
       const doneSummary = pageSummaries.find((s) => s.page_url === page.page_url);
       if (!maxAssignmentsReached) {
         await maybeAssignPageTeam({
-          enabled: pageTeamEnabled,
+          enabled: flags.assignPage,
+          skipRisky: flags.skipRisky,
           tabId,
           page,
           summary: doneSummary,
@@ -843,9 +899,11 @@ async function runNextChunk() {
         });
       }
       if (captureEnabled && doneSummary) {
-        await captureNodeSettingsAfter(tabId, page, doneSummary, rw);
+        if (flags.captureOnly) markCaptured(doneSummary);
+        else await captureNodeSettingsAfter(tabId, page, doneSummary, rw);
       }
       if (doneSummary) emitPageSummary(doneSummary);
+      if (await pauseIfPageProblem(doneSummary)) return;
 
       pi++;
       pageScanned = false;
@@ -983,13 +1041,14 @@ async function sendAssignTeam(tabId, teamName, blockIndex, postSaveWaitMs) {
   return response || { status: 'error', notes: 'no response from content script' };
 }
 
-async function sendAssignPageTeam(tabId, teamName, postSaveWaitMs) {
+async function sendAssignPageTeam(tabId, teamName, postSaveWaitMs, skipRisky) {
   const { ok, error, response } = await sendTabMessageWithRetry(
     tabId,
     {
       type: 'ASSIGN_PAGE_TEAM',
       teamName,
-      skipMenuRiskPages: guardrails.skipMenuRiskPages !== false,
+      // Only an explicit false (override mode) lets risky pages be saved.
+      skipMenuRiskPages: skipRisky !== false,
       postSaveWaitMs: typeof postSaveWaitMs === 'number' ? postSaveWaitMs : guardrails.postSaveWaitMs
     },
     25,
@@ -1009,11 +1068,11 @@ async function sendAssignPageTeam(tabId, teamName, postSaveWaitMs) {
  * itself. The content script clicks Save (which navigates away), so we wait for
  * the resulting redirect to land before returning.
  */
-async function assignPageTeam(tabId, editUrl, teamName, postSaveWaitMs, renderWaitMs) {
+async function assignPageTeam(tabId, editUrl, teamName, postSaveWaitMs, renderWaitMs, skipRisky) {
   await chrome.tabs.update(tabId, { url: editUrl });
   await waitForTabComplete(tabId, 30000);
   if (renderWaitMs > 0) await sleep(renderWaitMs);
-  const res = await sendAssignPageTeam(tabId, teamName, postSaveWaitMs);
+  const res = await sendAssignPageTeam(tabId, teamName, postSaveWaitMs, skipRisky);
   if (res && res.status === 'success') {
     await waitForTabComplete(tabId, 30000);
     if (typeof postSaveWaitMs === 'number' && postSaveWaitMs > 0) await sleep(postSaveWaitMs);
@@ -1039,7 +1098,7 @@ function logPageTeamEntry(page, editUrl, teamName, status, notes) {
  * disabled, already handled, or no team/edit-form URL is available.
  */
 async function maybeAssignPageTeam(opts) {
-  const { enabled, tabId, page, summary, teamName, postSaveWaitMs, renderWaitMs } = opts;
+  const { enabled, skipRisky, tabId, page, summary, teamName, postSaveWaitMs, renderWaitMs } = opts;
   if (!enabled || !summary) return;
   if (summary.page_team_status) return;
 
@@ -1056,6 +1115,15 @@ async function maybeAssignPageTeam(opts) {
     logPageTeamEntry(page, editUrl, teamName, 'skipped_wrong_node', why);
     return;
   }
+  if (editUrl && !summary.node_settings_captured) {
+    // Never save a page whose "before" could not be recorded — the change
+    // would be unverifiable.
+    summary.page_team_status = 'skipped_no_snapshot';
+    const why = 'page settings could not be read before saving — not saved';
+    emitLog('warn', 'Page team skipped', why);
+    logPageTeamEntry(page, editUrl, teamName, 'skipped_no_snapshot', why);
+    return;
+  }
   if (!editUrl) {
     summary.page_team_status = 'no_edit_url';
     emitLog('warn', 'Page team skipped', `No edit form link found on ${page.page_url}`);
@@ -1067,7 +1135,14 @@ async function maybeAssignPageTeam(opts) {
   let notes = '';
   try {
     emitLog('info', 'Page team: assign', `${teamName} — ${editUrl}`);
-    const res = await assignPageTeam(tabId, editUrl, teamName, postSaveWaitMs, renderWaitMs);
+    const res = await assignPageTeam(
+      tabId,
+      editUrl,
+      teamName,
+      postSaveWaitMs,
+      renderWaitMs,
+      skipRisky
+    );
     status = res.status;
     notes = res.notes || '';
     emitAssignResultLog(status, notes);
@@ -1220,6 +1295,11 @@ async function captureNodeSettingsBefore(tabId, page, summary, rw) {
   return true;
 }
 
+/** Capture mode: the "before" snapshot is the result; there is no "after". */
+function markCaptured(summary) {
+  if (summary && summary.node_settings_captured) summary.node_settings_status = 'captured';
+}
+
 /** Snapshot again after the page is done and record every field that changed. */
 async function captureNodeSettingsAfter(tabId, page, summary, rw) {
   if (!summary || !summary.node_settings_captured) return;
@@ -1315,7 +1395,7 @@ async function downloadNodeSettingsCsv() {
     for (const k of NODE_SETTING_KEYS) {
       const before = s[`${k}_before`];
       const after = s[`${k}_after`];
-      const changed = settingChange(k, before, after);
+      const changed = s.node_settings_status === 'captured' ? '' : settingChange(k, before, after);
       rows.push([...base, NODE_SETTING_LABELS[k], before, after === undefined ? '' : after, changed]);
     }
   }

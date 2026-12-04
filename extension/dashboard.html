@@ -542,6 +542,8 @@
       word-break: break-word;
     }
 
+    .mode-hint { display: none; margin-top: 8px; }
+    .mode-hint.active { display: block; }
     .safe-tag {
       display: inline-block;
       margin-left: 6px;
@@ -648,43 +650,43 @@
       </div>
 
       <div class="section-divider">
-        <div class="check-row">
-          <input type="checkbox" id="assignPageTeam" />
-          <label for="assignPageTeam" style="margin:0;">
-            Also set each page's own team <span class="warn-tag">changes the page</span>
-          </label>
+        <h2>3 · Choose what to do</h2>
+        <select id="runMode" style="width:100%;">
+          <option value="blocks">Block assignment</option>
+          <option value="capture">Page setting capture (read-only)</option>
+          <option value="page_safe">Page assignment (safe)</option>
+          <option value="page_override">Page assignment (override)</option>
+        </select>
+        <div class="hint mode-hint" data-mode="blocks">
+          Sets the team on each page's <strong>blocks</strong>. Never opens or saves the page itself.
         </div>
-        <div class="hint warn-hint">
-          This <strong>saves the whole page</strong>, not just the team. When Drupal saves a page it can
-          <strong>re-create a menu link you deleted</strong> and <strong>rebuild the page's URL</strong>.
-          As a safeguard, pages that have “Provide a menu link” or “Generate automatic URL alias” turned on are
-          <strong>skipped, not saved</strong> — they're listed under Results so you can set those by hand.
-          Leave this off unless you need it. Assigning teams to <em>blocks</em> is unaffected.
+        <div class="hint mode-hint" data-mode="capture">
+          <span class="safe-tag">read-only</span> Records each page's settings — Title, menu link, menu title, parent,
+          weight, enabled, automatic URL alias, URL alias, public URL. Saves nothing. Use it as a baseline before a
+          page assignment run, then <strong>Download page settings</strong>.
+        </div>
+        <div class="hint mode-hint" data-mode="page_safe">
+          <span class="warn-tag">saves pages</span> Sets the <strong>page's own team</strong> (blocks are not touched).
+          Pages with “Provide a menu link” or “Generate automatic URL alias” on are <strong>skipped, not saved</strong>.
+          Settings and public URL are compared before and after every page.
+        </div>
+        <div class="hint warn-hint mode-hint" data-mode="page_override">
+          <span class="warn-tag">saves every page</span> Like safe mode, but <strong>also saves pages with a menu link or
+          automatic URL alias</strong> — Drupal may re-create a deleted menu link or rebuild the URL, and that
+          <strong>can't be undone automatically</strong>. Every page is checked before and after; the run
+          <strong>pauses at the first page whose settings or URL changed</strong>. On each site, <em>Run all</em> unlocks
+          only after a clean 1-page test that actually saved a page.
         </div>
       </div>
 
       <div class="section-divider">
-        <div class="check-row">
-          <input type="checkbox" id="captureNodeSettings" checked />
-          <label for="captureNodeSettings" style="margin:0;">
-            Check page settings before &amp; after <span class="safe-tag">read-only</span>
-          </label>
-        </div>
-        <div class="hint">
-          Opens each page's Edit form before and after processing — <strong>never saves it</strong> — and records
-          Title, menu settings (menu link, title, parent, weight, enabled) and URL alias. Anything that changed shows
-          under <strong>Results → Needs attention</strong> and in <code>output.csv</code>. Adds a few seconds per page.
-        </div>
-      </div>
-
-      <div class="section-divider">
-        <h2>3 · Run</h2>
+        <h2>4 · Run</h2>
         <button type="button" id="fullRunBtn" style="width:100%;margin-bottom:8px;" disabled>Run all pages</button>
         <div class="button-grid">
           <button type="button" class="secondary" id="testRunBtn" disabled>Test (1 page)</button>
           <button type="button" class="danger-outline secondary" id="stopRunBtn" disabled>Stop</button>
         </div>
-        <div class="hint">Test does the first page, first block only — a safe check before running everything.</div>
+        <div class="hint" id="testHint">Test does the first page only — a safe check before running everything.</div>
         <div class="row" style="margin-top:10px;">
           <button type="button" class="secondary" id="downloadOutputBtn" disabled style="flex:1;">Download results</button>
           <button type="button" class="secondary" id="downloadLogBtn" disabled style="flex:1;">Download detailed log</button>

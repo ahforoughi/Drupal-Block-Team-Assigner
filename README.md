@@ -13,7 +13,7 @@ Chrome extension that assigns Drupal teams to blocks (and optionally pages) in b
 1. Log in to your Drupal site in one tab, then click the extension icon to open the dashboard.
 2. **Load your list**: a CSV with one URL and one team per row. Review or edit it in the **Targets** table.
 3. **Pick the site tab.** The allowed site fills in automatically.
-4. **Test (1 page)** first, then **Run all pages**. Test is a real run on the first page: it can save one block, and the page too if that option is on.
+4. **Choose what to do** (run mode), then **Test (1 page)**, then **Run all pages**. Test is a real run on the first page and can save it, except in Page setting capture.
 5. Check **Results → Needs attention**, then download the reports.
 
 ```csv
@@ -23,20 +23,37 @@ https://arts.ucalgary.ca/english, ENGL - 13
 
 Team names must match the Drupal checkbox label exactly. Rows with a blank team are skipped.
 
-## Options
+## Run modes
 
-**Check page settings before & after** (on by default): see below.
+Each run does one job. Choose it under **3 · Choose what to do**.
 
-**Also set each page's own team** (off by default): saves the whole page, which can make Drupal restore a menu link or rebuild the URL. Not saved when:
+| Mode | What it changes | Notes |
+|---|---|---|
+| **Block assignment** (default) | Block teams | Never opens or saves the page itself |
+| **Page setting capture** | Nothing | Read-only baseline of every page's settings and public URL |
+| **Page assignment (safe)** | Page team | Skips pages with "Provide a menu link" or "Generate automatic URL alias" on (`skipped_menu_risk`) |
+| **Page assignment (override)** | Page team, on every page | Also saves those pages; see the guards below |
 
-- "Provide a menu link" or "Generate automatic URL alias" is on (`skipped_menu_risk`).
-- The public URL doesn't match the page URL (`skipped_wrong_node`; needs the settings check on). If the public URL can't be read, it compares the alias with the end of the page URL, which is weaker.
+Both page assignment modes leave blocks alone, compare settings and public URL before and after every page, and never save a page when:
+
+- its "before" settings couldn't be read (`skipped_no_snapshot`), or
+- its public URL doesn't match the CSV URL (`skipped_wrong_node`).
+
+**Override guards**
+
+Saving a page with a menu link or automatic alias can make Drupal re-create a deleted menu link or rebuild the URL. The tool can't undo that. So in override mode:
+
+- **Confirmation:** a dialog asks before every Test or Run.
+- **Pause on problem:** the run pauses after the first page whose settings or public URL changed, or that was saved but couldn't be verified. Fix or review that page, then **Resume** (continues with the next page) or **Stop**.
+- **Run all lock:** **Run all** stays locked on each site until a **Test (1 page)** in override mode actually saves a page (`success`) with nothing changed. Pick a test page that doesn't have the team yet.
 
 ## Page settings before / after
 
-For each page, the extension opens the Edit form before and after processing, without saving it, and compares:
+Page setting capture and both page assignment modes open each page's Edit form, without saving it from there, and record:
 
 Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias · **Public URL**
+
+In **Page setting capture** mode only "before" is recorded (`page_settings_status` = `captured`). In the page assignment modes both are.
 
 Click **Download page settings (before / after)**, during or after a run, to get `page_settings.csv` with one row per page per field:
 
