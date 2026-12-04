@@ -731,7 +731,9 @@ const NODE_SETTING_KEYS = [
   'enable_in_menu',
   'auto_url_alias',
   'url_alias',
-  'public_url'
+  'public_url',
+  'teams',
+  'has_target_team'
 ];
 const OUTPUT_CSV_KEYS = [
   'page_title',

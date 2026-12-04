@@ -257,18 +257,17 @@
 
   function findCheckboxForTeamName(doc, allCbs, teamName) {
     const tn = decodeHtmlEntities(teamName).replace(/\s+/g, ' ').trim();
-    for (const cb of allCbs) {
-      const normalized = labelTextForCheckbox(doc, cb);
-      if (!normalized) continue;
-      if (
-        normalized === tn ||
-        normalized.startsWith(tn) ||
-        normalized.indexOf(tn) !== -1
-      ) {
-        return cb;
-      }
-    }
-    return null;
+    if (!tn) return null;
+    const labelled = allCbs
+      .map((cb) => ({ cb, label: labelTextForCheckbox(doc, cb) }))
+      .filter((x) => x.label);
+    // Exact label first, so "ARTS - 1" never picks "ARTS - 14" when both exist.
+    const exact = labelled.find((x) => x.label === tn);
+    if (exact) return exact.cb;
+    const prefix = labelled.find((x) => x.label.startsWith(tn));
+    if (prefix) return prefix.cb;
+    const contains = labelled.find((x) => x.label.indexOf(tn) !== -1);
+    return contains ? contains.cb : null;
   }
 
   const FOREIGN_LINK_CONTAINERS =
@@ -591,6 +590,20 @@
       (async () => {
         try {
           const settings = readNodeSettings(document);
+          const cbs = getPageTeamCheckboxes(document);
+          // Team checkboxes not found → leave both null ("(not on form)").
+          if (cbs.length) {
+            settings.teams = cbs
+              .filter((cb) => cb.checked)
+              .map((cb) => labelTextForCheckbox(document, cb))
+              .filter(Boolean)
+              .sort()
+              .join('; ');
+            if (msg.teamName) {
+              const target = findCheckboxForTeamName(document, cbs, msg.teamName);
+              settings.has_target_team = !target ? 'team not found' : target.checked ? 'yes' : 'no';
+            }
+          }
           const isEditForm =
             /\/edit\/?$/.test(window.location.pathname) && settings.title !== null;
           if (isEditForm) settings.public_url = await readPublicUrl();

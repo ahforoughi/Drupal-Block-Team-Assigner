@@ -51,7 +51,9 @@ Saving a page with a menu link or automatic alias can make Drupal re-create a de
 
 Page setting capture and both page assignment modes open each page's Edit form, without saving it from there, and record:
 
-Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias · **Public URL**
+Title · Provide a menu link · Menu link title · Parent link · Weight · Enable in menu · Generate automatic URL alias · URL alias · **Public URL** · **Teams** (all ticked teams) · **Has target team** (`yes` / `no` / `team not found` for the team in your list)
+
+To get the list of pages that still need their team, run **Page setting capture**, download `page_settings.csv`, and filter `field = Has target team` and `before = no`.
 
 In **Page setting capture** mode only "before" is recorded (`page_settings_status` = `captured`). In the page assignment modes both are.
 
@@ -62,8 +64,8 @@ Click **Download page settings (before / after)**, during or after a run, to get
 | …/page | unchanged | already_set | Weight | -78 | -78 | no |
 | …/other-page | changed | success | Menu link title | Contacts | Contact us | **YES** |
 
-- Also included: `page_title` and `page_edit_url`.
-- Filter `changed = YES` to see every difference. `pending` means there is no "after" value yet.
+- Also included: `page_title`, `page_edit_url` and `target_team`.
+- Filter `changed = YES` to see every difference. `expected` marks the team we just added (Teams gains exactly that team, Has target team goes no → yes); it doesn't count as a change. `pending` means there is no "after" value yet.
 - A page with no snapshot gets one row with the reason (`no_edit_url`, `capture_failed`).
 
 **Limits**

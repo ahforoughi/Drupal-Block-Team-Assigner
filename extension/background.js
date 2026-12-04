@@ -1167,7 +1167,9 @@ const NODE_SETTING_LABELS = {
   enable_in_menu: 'Enable in menu',
   auto_url_alias: 'Generate automatic URL alias',
   url_alias: 'URL alias',
-  public_url: 'Public URL'
+  public_url: 'Public URL',
+  teams: 'Teams',
+  has_target_team: 'Has target team'
 };
 const NODE_SETTING_KEYS = Object.keys(NODE_SETTING_LABELS);
 const NOT_ON_FORM = '(not on form)';
@@ -1177,13 +1179,13 @@ const OUTPUT_NODE_SETTING_COLUMNS = [
   ...NODE_SETTING_KEYS.flatMap((k) => [`${k}_before`, `${k}_after`])
 ];
 
-async function readNodeSettingsFromEditForm(tabId, editUrl, rw) {
+async function readNodeSettingsFromEditForm(tabId, editUrl, rw, teamName) {
   await chrome.tabs.update(tabId, { url: editUrl });
   await waitForTabComplete(tabId, 30000);
   if (rw > 0) await sleep(rw);
   const { ok, error, response } = await sendTabMessageWithRetry(
     tabId,
-    { type: 'CAPTURE_NODE_SETTINGS' },
+    { type: 'CAPTURE_NODE_SETTINGS', teamName: teamName || '' },
     25,
     200
   );
@@ -1229,10 +1231,26 @@ function publicUrlMismatch(publicUrl, pageUrl) {
 }
 
 /** 'no' | 'YES' | 'unknown' (public URL unreadable on either side) | 'pending'. */
-function settingChange(key, before, after) {
+const splitTeams = (v) => (v && v !== NOT_ON_FORM ? v.split('; ').filter(Boolean) : []);
+
+/**
+ * 'no' | 'YES' | 'expected' (the team we just saved) | 'unknown' | 'pending'.
+ * `summary` lets a successful page-team save count as expected, not a change.
+ */
+function settingChange(key, before, after, summary) {
   if (after === undefined) return 'pending';
   if (key === 'public_url' && (before === NOT_ON_FORM || after === NOT_ON_FORM)) return 'unknown';
-  return before === after ? 'no' : 'YES';
+  if (before === after) return 'no';
+  const saved = summary && summary.page_team_status === 'success';
+  if (saved && key === 'has_target_team' && before === 'no' && after === 'yes') return 'expected';
+  if (saved && key === 'teams' && summary.has_target_team_after === 'yes') {
+    // Expected only if exactly one team was added and nothing was removed.
+    const b = splitTeams(before);
+    const a = splitTeams(after);
+    const added = a.filter((t) => !b.includes(t));
+    if (b.every((t) => a.includes(t)) && added.length === 1) return 'expected';
+  }
+  return 'YES';
 }
 
 function logNodeSettingsEntry(page, editUrl, status, notes) {
@@ -1259,7 +1277,7 @@ async function captureNodeSettingsBefore(tabId, page, summary, rw) {
     return false;
   }
   try {
-    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw);
+    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw, summary.page_team);
     if (!res.ok || !res.settings) {
       summary.node_settings_status = 'capture_failed';
       logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `before: ${res.notes || 'unknown'}`);
@@ -1305,18 +1323,21 @@ async function captureNodeSettingsAfter(tabId, page, summary, rw) {
   if (!summary || !summary.node_settings_captured) return;
   const editUrl = summary.page_edit_url || '';
   try {
-    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw);
+    const res = await readNodeSettingsFromEditForm(tabId, editUrl, rw, summary.page_team);
     if (!res.ok || !res.settings) {
       summary.node_settings_status = 'capture_failed';
       logNodeSettingsEntry(page, editUrl, 'node_capture_failed', `after: ${res.notes || 'unknown'}`);
       return;
     }
+    // Fill every "after" first: judging Teams needs has_target_team_after.
+    for (const k of NODE_SETTING_KEYS) summary[`${k}_after`] = settingValue(res.settings, k);
     const changes = [];
     for (const k of NODE_SETTING_KEYS) {
-      const after = settingValue(res.settings, k);
-      summary[`${k}_after`] = after;
       const before = summary[`${k}_before`];
-      if (settingChange(k, before, after) === 'YES') changes.push(`${NODE_SETTING_LABELS[k]}: "${before}" → "${after}"`);
+      const after = summary[`${k}_after`];
+      if (settingChange(k, before, after, summary) === 'YES') {
+        changes.push(`${NODE_SETTING_LABELS[k]}: "${before}" → "${after}"`);
+      }
     }
     summary.node_changes = changes.join('; ');
     if (changes.length) {
@@ -1374,6 +1395,7 @@ async function downloadNodeSettingsCsv() {
     'page_edit_url',
     'page_settings_status',
     'page_team_status',
+    'target_team',
     'field',
     'before',
     'after',
@@ -1386,7 +1408,8 @@ async function downloadNodeSettingsCsv() {
       s.title_before || s.page_title,
       s.page_edit_url,
       s.node_settings_status || (s.node_settings_captured ? 'in_progress' : 'not_captured'),
-      s.page_team_status
+      s.page_team_status,
+      s.page_team
     ];
     if (!s.node_settings_captured) {
       rows.push([...base, '', '', '', '']);
@@ -1395,7 +1418,7 @@ async function downloadNodeSettingsCsv() {
     for (const k of NODE_SETTING_KEYS) {
       const before = s[`${k}_before`];
       const after = s[`${k}_after`];
-      const changed = s.node_settings_status === 'captured' ? '' : settingChange(k, before, after);
+      const changed = s.node_settings_status === 'captured' ? '' : settingChange(k, before, after, s);
       rows.push([...base, NODE_SETTING_LABELS[k], before, after === undefined ? '' : after, changed]);
     }
   }
