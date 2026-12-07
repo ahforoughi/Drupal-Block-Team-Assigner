@@ -44,8 +44,22 @@ Both page assignment modes leave blocks alone, compare settings and public URL b
 Saving a page with a menu link or automatic alias can make Drupal re-create a deleted menu link or rebuild the URL. The tool can't undo that. So in override mode:
 
 - **Confirmation:** a dialog asks before every Test or Run.
-- **Pause on problem:** the run pauses after the first page whose settings or public URL changed, or that was saved but couldn't be verified. Fix or review that page, then **Resume** (continues with the next page) or **Stop**. To run straight through, untick **Pause when page settings change** under *4 · Run*; changed pages are still logged and flagged `YES` in the reports.
+- **Pause on problem:** the run pauses after the first page whose settings or public URL changed, or that was saved but couldn't be verified. Fix or review that page, then **Resume** (continues with the next page) or **Stop**. This pause can be turned off; see [Pausing and alerts](#pausing-and-alerts).
 - **Run all lock:** **Run all** stays locked on each site until a **Test (1 page)** in override mode actually saves a page (`success`) with nothing changed. Pick a test page that doesn't have the team yet.
+
+## Pausing and alerts
+
+These options are under **4 · Run**, and the dashboard remembers them.
+
+| Option | Default | What it does |
+|---|---|---|
+| **Pause when page settings change** | On | Override mode only. Pauses after a page whose settings or public URL changed, or that was saved but couldn't be verified. When off, the run keeps going; the page is still logged and flagged `YES` in `page_settings.csv`. |
+| **Pause on risky error patterns** | On | Any mode. Pauses on a high error rate, repeated `team_option_not_found`, or repeated connection errors. Set the thresholds in **Advanced settings**. |
+| **Play a sound when the run pauses or finishes** | On | Two tones, twice, on a pause; a short chime at the end. Ticking the box plays a preview. Sound starts working after your first click on the dashboard. |
+
+- Untick both pause boxes to run a whole list unattended.
+- You can change these while a run is paused; **Resume** uses the new settings.
+- The settings are saved with the run, so they stay in effect even if Chrome restarts the extension in the background.
 
 ## Page settings before / after
 
@@ -89,8 +103,8 @@ Click **Download page settings (before / after)**, during or after a run, to get
 | "Receiving end does not exist" | Reload the extension, then the Drupal tab |
 | Blocks not found | Increase **Render wait (ms)** to 2000–3000 |
 | `team_option_not_found` | Match the team name to the checkbox label |
-| Run auto-paused | See the reason in Activity; adjust the limits in Advanced settings |
-| Want to run unattended | Untick both pause boxes under *4 · Run*; keep **Play a sound** on to hear when it finishes |
+| Run auto-paused | See the reason in Activity. Resume, or untick that pause under *4 · Run* (see [Pausing and alerts](#pausing-and-alerts)) |
+| Download buttons greyed out after a run | Reload the dashboard; the last run's results are kept until the next run starts |
 
 ## Other tools
 
