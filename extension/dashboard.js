@@ -59,6 +59,8 @@ const maxAssignmentsInput = document.getElementById('maxAssignments');
 const assignGapMsInput = document.getElementById('assignGapMs');
 const postSaveWaitMsInput = document.getElementById('postSaveWaitMs');
 const anomalyAutoPauseEnabled = document.getElementById('anomalyAutoPauseEnabled');
+const pauseOnSettingsChange = document.getElementById('pauseOnSettingsChange');
+const soundAlertsEnabled = document.getElementById('soundAlertsEnabled');
 const anomalyMinSample = document.getElementById('anomalyMinSample');
 const anomalyErrorRatePct = document.getElementById('anomalyErrorRatePct');
 const anomalyConsecutiveTeamNotFound = document.getElementById('anomalyConsecutiveTeamNotFound');
@@ -364,6 +366,7 @@ function buildGuardrailPayload() {
     assignGapMs: Math.max(0, parseInt(assignGapMsInput.value, 10) || 0),
     postSaveWaitMs: Math.max(0, parseInt(postSaveWaitMsInput.value, 10) || 0),
     anomalyAutoPauseEnabled: !!anomalyAutoPauseEnabled.checked,
+    pauseOnSettingsChange: !!pauseOnSettingsChange.checked,
     anomalyMinSample: Math.max(0, parseInt(anomalyMinSample.value, 10) || 0),
     anomalyErrorRatePct: Math.max(0, parseInt(anomalyErrorRatePct.value, 10) || 0),
     anomalyConsecutiveTeamNotFound: Math.max(0, parseInt(anomalyConsecutiveTeamNotFound.value, 10) || 0),
@@ -384,6 +387,8 @@ async function saveRunOptionsToStorage() {
     guardrailAssignGapMs: g.assignGapMs,
     guardrailPostSaveWaitMs: g.postSaveWaitMs,
     anomalyAutoPauseEnabled: g.anomalyAutoPauseEnabled,
+    pauseOnSettingsChange: g.pauseOnSettingsChange,
+    soundAlertsEnabled: !!soundAlertsEnabled.checked,
     anomalyMinSample: g.anomalyMinSample,
     anomalyErrorRatePct: g.anomalyErrorRatePct,
     anomalyConsecutiveTeamNotFound: g.anomalyConsecutiveTeamNotFound,
@@ -449,6 +454,8 @@ async function loadRunOptionsFromStorage() {
     'guardrailAssignGapMs',
     'guardrailPostSaveWaitMs',
     'anomalyAutoPauseEnabled',
+    'pauseOnSettingsChange',
+    'soundAlertsEnabled',
     'anomalyMinSample',
     'anomalyErrorRatePct',
     'anomalyConsecutiveTeamNotFound',
@@ -480,6 +487,12 @@ async function loadRunOptionsFromStorage() {
   }
   if (typeof data.anomalyAutoPauseEnabled === 'boolean') {
     anomalyAutoPauseEnabled.checked = data.anomalyAutoPauseEnabled;
+  }
+  if (typeof data.pauseOnSettingsChange === 'boolean') {
+    pauseOnSettingsChange.checked = data.pauseOnSettingsChange;
+  }
+  if (typeof data.soundAlertsEnabled === 'boolean') {
+    soundAlertsEnabled.checked = data.soundAlertsEnabled;
   }
   if (typeof data.anomalyMinSample === 'number') anomalyMinSample.value = String(data.anomalyMinSample);
   if (typeof data.anomalyErrorRatePct === 'number') {
@@ -576,6 +589,45 @@ function setRunningState(running) {
 function openAutoPauseModal(reason) {
   autoPauseReason.textContent = reason || 'Paused due to anomaly thresholds.';
   autoPauseModal.classList.add('open');
+}
+
+/* ─── sound alerts ────────────────────────────────────────────────────── */
+
+let audioCtx = null;
+
+/** Play a short tone sequence: [[frequencyHz, seconds], ...]. Generated, no audio file. */
+function playTones(notes) {
+  if (!soundAlertsEnabled.checked) return;
+  try {
+    audioCtx = audioCtx || new AudioContext();
+    if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    let t = audioCtx.currentTime + 0.02;
+    for (const [freq, dur] of notes) {
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      gain.gain.setValueAtTime(0.0001, t);
+      gain.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      osc.connect(gain).connect(audioCtx.destination);
+      osc.start(t);
+      osc.stop(t + dur + 0.02);
+      t += dur + 0.06;
+    }
+  } catch {
+    /* sound is best-effort */
+  }
+}
+
+/** Paused: two descending tones, played twice — "needs you". */
+function playPauseSound() {
+  playTones([[880, 0.22], [587, 0.32], [880, 0.22], [587, 0.32]]);
+}
+
+/** Finished: one soft rising chime. */
+function playDoneSound() {
+  playTones([[523, 0.15], [784, 0.3]]);
 }
 
 function closeAutoPauseModal() {
@@ -813,12 +865,33 @@ allowedOriginInput.addEventListener('change', () => refreshToolbar());
   assignGapMsInput,
   postSaveWaitMsInput,
   anomalyAutoPauseEnabled,
+  pauseOnSettingsChange,
   anomalyMinSample,
   anomalyErrorRatePct,
   anomalyConsecutiveTeamNotFound,
   anomalyReceiverErrorsInWindow,
   anomalyWindowSize
 ].forEach((el) => el.addEventListener('change', () => saveRunOptionsToStorage()));
+
+soundAlertsEnabled.addEventListener('change', () => {
+  saveRunOptionsToStorage();
+  if (soundAlertsEnabled.checked) playDoneSound(); // preview
+});
+
+// Browsers only let a page play sound after a click on it: unlock audio on the
+// first click so a pause later in an unattended run can still be heard.
+document.addEventListener(
+  'pointerdown',
+  () => {
+    try {
+      audioCtx = audioCtx || new AudioContext();
+      if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+    } catch {
+      /* ignore */
+    }
+  },
+  { once: true }
+);
 
 tabSelect.addEventListener('change', () => {
   syncAllowedOriginFromTab();
@@ -1030,7 +1103,18 @@ autoPauseCloseBtn.addEventListener('click', () => {
 autoPauseResumeBtn.addEventListener('click', () => {
   closeAutoPauseModal();
   setRunningState(true);
-  chrome.runtime.sendMessage({ type: 'RESUME_AUTO_PAUSE_PHASE2' });
+  const g = buildGuardrailPayload();
+  // Send the current pause settings so "untick and resume" takes effect.
+  chrome.runtime.sendMessage({
+    type: 'RESUME_AUTO_PAUSE_PHASE2',
+    pauseOnSettingsChange: g.pauseOnSettingsChange,
+    anomalyAutoPauseEnabled: g.anomalyAutoPauseEnabled,
+    anomalyMinSample: g.anomalyMinSample,
+    anomalyErrorRatePct: g.anomalyErrorRatePct,
+    anomalyConsecutiveTeamNotFound: g.anomalyConsecutiveTeamNotFound,
+    anomalyReceiverErrorsInWindow: g.anomalyReceiverErrorsInWindow,
+    anomalyWindowSize: g.anomalyWindowSize
+  });
 });
 
 /* ─── messages from background ────────────────────────────────────────── */
@@ -1046,6 +1130,7 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.type === 'AUTO_PAUSED_PHASE2') {
     setRunningState(false);
     openAutoPauseModal(msg.reason || '');
+    playPauseSound();
     appendActivityLine({
       level: 'warn',
       message: `Auto-paused — ${msg.reason || 'threshold reached'}`,
@@ -1090,6 +1175,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     downloadLogBtn.disabled = total === 0;
     downloadOutputBtn.disabled = pageCount === 0;
     downloadSettingsBtn.disabled = pageCount === 0;
+    playDoneSound();
     const pagesPart = typeof pageCount === 'number' ? `${pageCount} page(s), ` : '';
     appendActivityLine({
       level: 'success',
@@ -1135,6 +1221,20 @@ function maybeUnlockOverride() {
 
 /* ─── init ────────────────────────────────────────────────────────────── */
 
+/** The last run's results are saved: keep its downloads available after a reload. */
+async function enableDownloadsFromLastRun() {
+  try {
+    const key = 'outputPageSummariesV1';
+    const { [key]: saved } = await chrome.storage.local.get(key);
+    if (Array.isArray(saved) && saved.length) {
+      downloadSettingsBtn.disabled = false;
+      downloadOutputBtn.disabled = false;
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
 (async function init() {
   await loadActivityLogFromSession();
   await migrateToRunModes();
@@ -1142,6 +1242,7 @@ function maybeUnlockOverride() {
   await refreshTabList();
   renderTargetsTable([]);
   syncTargetsFromTable();
+  await enableDownloadsFromLastRun();
   appendActivityLine({
     level: 'info',
     message: 'Dashboard ready',

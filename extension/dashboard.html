@@ -323,6 +323,11 @@
       justify-content: flex-end;
     }
 
+    .pause-options {
+      margin-top: 10px;
+      padding-top: 8px;
+      border-top: 1px dashed var(--border, #ddd);
+    }
     .check-row {
       display: flex;
       align-items: flex-start;
@@ -687,6 +692,21 @@
           <button type="button" class="danger-outline secondary" id="stopRunBtn" disabled>Stop</button>
         </div>
         <div class="hint" id="testHint">Test does the first page only — a safe check before running everything.</div>
+        <div class="pause-options">
+          <div class="check-row">
+            <input type="checkbox" id="pauseOnSettingsChange" checked />
+            <label for="pauseOnSettingsChange" style="margin:0;">Pause when page settings change (override mode)</label>
+          </div>
+          <div class="check-row">
+            <input type="checkbox" id="anomalyAutoPauseEnabled" checked />
+            <label for="anomalyAutoPauseEnabled" style="margin:0;">Pause on risky error patterns</label>
+          </div>
+          <div class="check-row">
+            <input type="checkbox" id="soundAlertsEnabled" checked />
+            <label for="soundAlertsEnabled" style="margin:0;">Play a sound when the run pauses or finishes</label>
+          </div>
+          <div class="hint">Untick both pauses to run straight through. Changed pages are still flagged in the reports.</div>
+        </div>
         <div class="row" style="margin-top:10px;">
           <button type="button" class="secondary" id="downloadOutputBtn" disabled style="flex:1;">Download results</button>
           <button type="button" class="secondary" id="downloadLogBtn" disabled style="flex:1;">Download detailed log</button>
@@ -734,10 +754,7 @@
           </div>
 
           <div class="section-divider">
-            <div class="check-row">
-              <input type="checkbox" id="anomalyAutoPauseEnabled" checked />
-              <label for="anomalyAutoPauseEnabled" style="margin:0;">Auto-pause on risky error patterns.</label>
-            </div>
+            <div class="hint" style="margin-top:0;">Error-pattern pause thresholds (turn the pause on/off under "4 · Run").</div>
             <div class="row">
               <div class="grow">
                 <label for="anomalyMinSample">Min sample before error-rate check</label>

@@ -57,6 +57,8 @@ let guardrails = {
   postSaveWaitMs: 1200,
   /** Never save a node whose menu link / auto URL alias would be rebuilt. */
   skipMenuRiskPages: true,
+  /** Override mode: pause after a page whose settings changed / can't be verified. */
+  pauseOnSettingsChange: true,
   anomalyAutoPauseEnabled: true,
   anomalyMinSample: 10,
   anomalyErrorRatePct: 15,
@@ -196,6 +198,9 @@ function mergeGuardrailsFromMsg(msg) {
   }
   if (typeof msg.anomalyAutoPauseEnabled === 'boolean') {
     guardrails.anomalyAutoPauseEnabled = msg.anomalyAutoPauseEnabled;
+  }
+  if (typeof msg.pauseOnSettingsChange === 'boolean') {
+    guardrails.pauseOnSettingsChange = msg.pauseOnSettingsChange;
   }
   if (typeof msg.anomalyMinSample === 'number' && msg.anomalyMinSample >= 0) {
     guardrails.anomalyMinSample = msg.anomalyMinSample;
@@ -386,6 +391,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await chrome.storage.local.remove(STORAGE_KEYS.autoPausePhase2);
       const resumedChunk = paused.phase2Chunk;
       resumedChunk.anomalyState = createAnomalyState();
+      // Pick up pause settings changed while paused (e.g. "never pause").
+      if (resumedChunk.pauseSettings) Object.assign(guardrails, resumedChunk.pauseSettings);
+      mergeGuardrailsFromMsg(msg);
+      resumedChunk.pauseSettings = pauseSettingsSnapshot();
       await chrome.storage.local.set({ [STORAGE_KEYS.phase2Chunk]: resumedChunk });
       emitLog('warn', 'Run resumed after auto-pause (anomaly counters reset)', paused.reason || '');
       await runNextChunk();
@@ -423,8 +432,27 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 /* ─── run lifecycle helpers ───────────────────────────────────────── */
 
+const PAUSE_SETTING_KEYS = [
+  'pauseOnSettingsChange',
+  'anomalyAutoPauseEnabled',
+  'anomalyMinSample',
+  'anomalyErrorRatePct',
+  'anomalyConsecutiveTeamNotFound',
+  'anomalyReceiverErrorsInWindow',
+  'anomalyWindowSize'
+];
+
+function pauseSettingsSnapshot() {
+  const out = {};
+  for (const k of PAUSE_SETTING_KEYS) out[k] = guardrails[k];
+  return out;
+}
+
 async function sendRunComplete(pageLimit) {
-  const pageCount = Math.min(pageLimit, pages.length);
+  // `pages` lives in memory and is empty if Chrome restarted the service worker
+  // mid-run, so also count the persisted page summaries.
+  const summaries = await getSummariesForExport();
+  const pageCount = Math.max(Math.min(pageLimit || 0, pages.length), summaries.length);
   const successCount = logEntries.filter((l) => isAssignmentOk(l.status)).length;
   const errorCount = logEntries.filter((l) => !isAssignmentOk(l.status)).length;
   chrome.runtime
@@ -530,7 +558,10 @@ async function runPages(pageLimit, testFirstBlockOnly) {
     pageLimit,
     totalAssigned: 0,
     maxAssignments: guardrails.maxAssignments,
-    maxAssignmentsReached: false
+    maxAssignmentsReached: false,
+    // Pause settings travel with the run: `guardrails` resets to defaults if
+    // Chrome restarts the service worker mid-run.
+    pauseSettings: pauseSettingsSnapshot()
   };
   await chrome.storage.local.set({ [STORAGE_KEYS.phase2Chunk]: state });
   await runNextChunk();
@@ -577,6 +608,7 @@ async function runNextChunk() {
     maxAssignmentsReached
   } = raw;
   pageSummaries = Array.isArray(rawPS) ? rawPS : [];
+  if (raw.pauseSettings) Object.assign(guardrails, raw.pauseSettings);
   // A chunk saved before run modes existed has no runMode: treat it as blocks.
   const flags = modeFlags(chunkMode);
   const captureEnabled = flags.capture;
@@ -590,6 +622,15 @@ async function runNextChunk() {
     const problem =
       st === 'changed' || (saved && (st === 'public_url_unknown' || st === 'capture_failed'));
     if (!problem) return false;
+    if (!guardrails.pauseOnSettingsChange) {
+      // The user chose to keep going; the page is still flagged in the reports.
+      emitLog(
+        'warn',
+        `Page settings ${st} (not pausing)`,
+        `${summary.page_url}${summary.node_changes ? ` — ${summary.node_changes}` : ''}`
+      );
+      return false;
+    }
     const reason = `Override paused after ${summary.page_url}: page settings ${st}${
       summary.node_changes ? ` (${summary.node_changes})` : ''
     }. Review it before resuming.`;
