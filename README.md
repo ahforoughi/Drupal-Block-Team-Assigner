@@ -11,10 +11,10 @@ Chrome extension that assigns Drupal teams to blocks (and optionally pages) in b
 ## Use
 
 1. Log in to your Drupal site in one tab, then click the extension icon to open the dashboard.
-2. **Load your list**: a CSV with one URL and one team per row. Review or edit it in the **Targets** table.
-3. **Pick the site tab.** The allowed site fills in automatically.
-4. **Choose what to do** (run mode), then **Test (1 page)**, then **Run all pages**. Test is a real run on the first page and can save it, except in Page setting capture.
-5. Check **Results → Needs attention**, then download the reports.
+2. **Pages**: load a CSV with one URL and one team per row. Review or edit it in the **Targets** table.
+3. **Site tab**: pick the open Drupal tab. The allowed site fills in automatically.
+4. **Action**: pick the run mode, then **Test 1 page**, then **Run all**. Test is a real run on the first page and can save it, except in Page setting capture.
+5. Check **Results → Needs attention**, then use the **Download** buttons there.
 
 ```csv
 page_url,team_name
@@ -25,7 +25,7 @@ Team names must match the Drupal checkbox label exactly. Rows with a blank team 
 
 ## Run modes
 
-Each run does one job. Choose it under **3 · Choose what to do**.
+Each run does one job. Choose it under **3 · Action**. Hover the mode's description for more detail.
 
 | Mode | What it changes | Notes |
 |---|---|---|
@@ -45,17 +45,17 @@ Saving a page with a menu link or automatic alias can make Drupal re-create a de
 
 - **Confirmation:** a dialog asks before every Test or Run.
 - **Pause on problem:** the run pauses after the first page whose settings or public URL changed, or that was saved but couldn't be verified. Fix or review that page, then **Resume** (continues with the next page) or **Stop**. This pause can be turned off; see [Pausing and alerts](#pausing-and-alerts).
-- **Run all lock:** **Run all** stays locked on each site until a **Test (1 page)** in override mode actually saves a page (`success`) with nothing changed. Pick a test page that doesn't have the team yet.
+- **Run all lock:** **Run all** stays locked on each site until a **Test 1 page** in override mode actually saves a page (`success`) with nothing changed. Pick a test page that doesn't have the team yet.
 
 ## Pausing and alerts
 
-These options are under **4 · Run**, and the dashboard remembers them.
+These checkboxes are under **4 · Run** (hover each for details), and the dashboard remembers them.
 
 | Option | Default | What it does |
 |---|---|---|
-| **Pause when page settings change** | On | Override mode only. Pauses after a page whose settings or public URL changed, or that was saved but couldn't be verified. When off, the run keeps going; the page is still logged and flagged `YES` in `page_settings.csv`. |
-| **Pause on risky error patterns** | On | Any mode. Pauses on a high error rate, repeated `team_option_not_found`, or repeated connection errors. Set the thresholds in **Advanced settings**. |
-| **Play a sound when the run pauses or finishes** | On | Two tones, twice, on a pause; a short chime at the end. Ticking the box plays a preview. Sound starts working after your first click on the dashboard. |
+| **Pause if settings change** | On | Shown in override mode only. Pauses after a page whose settings or public URL changed, or that was saved but couldn't be verified. When off, the run keeps going; the page is still logged and flagged `YES` in `page_settings.csv`. |
+| **Pause on errors** | On | Any mode. Pauses on a high error rate, repeated `team_option_not_found`, or repeated connection errors. Set the thresholds in **Advanced settings**. |
+| **Sound** | On | Two tones, twice, on a pause; a short chime at the end. Ticking the box plays a preview. Sound starts working after your first click on the dashboard. |
 
 - Untick both pause boxes to run a whole list unattended.
 - You can change these while a run is paused; **Resume** uses the new settings.
@@ -71,7 +71,7 @@ To get the list of pages that still need their team, run **Page setting capture*
 
 In **Page setting capture** mode only "before" is recorded (`page_settings_status` = `captured`). In the page assignment modes both are.
 
-Click **Download page settings (before / after)**, during or after a run, to get `page_settings.csv` with one row per page per field:
+In **Results**, click **Download: Page settings**, during or after a run, to get `page_settings.csv` with one row per page per field:
 
 | page_url | page_settings_status | page_team_status | field | before | after | changed |
 |---|---|---|---|---|---|---|

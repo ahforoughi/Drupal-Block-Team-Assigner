@@ -61,6 +61,7 @@ const postSaveWaitMsInput = document.getElementById('postSaveWaitMs');
 const anomalyAutoPauseEnabled = document.getElementById('anomalyAutoPauseEnabled');
 const pauseOnSettingsChange = document.getElementById('pauseOnSettingsChange');
 const soundAlertsEnabled = document.getElementById('soundAlertsEnabled');
+const pauseOnSettingsChangeRow = document.getElementById('pauseOnSettingsChangeRow');
 const anomalyMinSample = document.getElementById('anomalyMinSample');
 const anomalyErrorRatePct = document.getElementById('anomalyErrorRatePct');
 const anomalyConsecutiveTeamNotFound = document.getElementById('anomalyConsecutiveTeamNotFound');
@@ -435,10 +436,11 @@ function updateModeUi() {
   });
   testHint.textContent =
     mode === 'blocks'
-      ? 'Test does the first page, first block only — a safe check before running everything.'
+      ? 'Test does the first block of the first page.'
       : mode === 'capture'
-        ? 'Test reads the first page only.'
-        : 'Test does the first page only. It can save that page.';
+        ? 'Test reads the first page.'
+        : 'Test saves the first page only.';
+  pauseOnSettingsChangeRow.hidden = mode !== 'page_override';
   refreshToolbar();
 }
 
@@ -763,7 +765,7 @@ function renderFailures(failures) {
   if (!failures.length) {
     const empty = document.createElement('div');
     empty.className = 'failures-empty';
-    empty.textContent = runEntries.length ? 'No failures so far. ✅' : 'Nothing to show yet — failures and skipped pages will appear here during a run.';
+    empty.textContent = runEntries.length ? 'No failures so far. ✅' : 'Problems and skipped pages show up here.';
     failuresList.appendChild(empty);
     return;
   }

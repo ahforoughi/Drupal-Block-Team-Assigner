@@ -195,6 +195,40 @@
       margin-top: 8px;
     }
 
+    .run-buttons {
+      display: grid;
+      grid-template-columns: 1fr 1.4fr auto;
+      gap: 8px;
+    }
+
+    .options-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 18px;
+      margin-top: 10px;
+    }
+
+    .inline-check {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin: 0;
+      cursor: pointer;
+      text-transform: none;
+      letter-spacing: normal;
+      font-size: 0.85rem;
+      color: var(--text);
+    }
+
+    .inline-check[hidden] {
+      display: none;
+    }
+
+    button.small {
+      padding: 6px 10px;
+      font-size: 12px;
+    }
+
     .button-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
@@ -619,105 +653,76 @@
 </head>
 <body>
   <div class="header-row">
-    <div>
-      <h1>Drupal Block Team Assigner</h1>
-      <p class="subtitle">Load your pages, pick the site tab, review the list, and run.</p>
-    </div>
+    <h1>Drupal Team Assigner</h1>
     <span class="badge" id="runBadge">Ready</span>
   </div>
 
   <div class="grid">
     <div class="card">
-      <h2>1 · Load your list</h2>
-      <label for="csvFile">CSV file</label>
+      <h2>1 · Pages</h2>
       <input type="file" id="csvFile" accept=".csv,.txt" />
       <div class="meta">
         <span id="fileSummary">No file loaded</span>
         <span id="rowSummary"></span>
       </div>
-      <div class="hint">
-        One row per page: the <strong>page URL</strong>, a comma, then the <strong>team name</strong>.
-        Extra spaces are cleaned up for you. Example:<br />
-        <code>https://arts.ucalgary.ca/english, ENGL - 13</code>
-      </div>
-      <div class="hint">
-        Or
-        <button type="button" class="link-button" id="addCurrentTabBtn">add the selected tab as a row</button>.
+      <div class="hint" title="Example: https://arts.ucalgary.ca/english, ENGL - 13">
+        CSV rows: <code>page URL, team</code> ·
+        <button type="button" class="link-button" id="addCurrentTabBtn">add the selected tab</button>
       </div>
 
       <div class="section-divider">
-        <h2>2 · Pick the site tab</h2>
-        <p class="hint" style="margin-top:0;">The open browser tab showing the Drupal site to update (you must be logged in).</p>
+        <h2>2 · Site tab</h2>
         <div class="row">
-          <select id="tabSelect" class="grow"></select>
+          <select id="tabSelect" class="grow" title="An open, logged-in tab of the Drupal site"></select>
           <button type="button" class="secondary" id="refreshTabsBtn">Refresh</button>
         </div>
       </div>
 
       <div class="section-divider">
-        <h2>3 · Choose what to do</h2>
+        <h2>3 · Action</h2>
         <select id="runMode" style="width:100%;">
           <option value="blocks">Block assignment</option>
           <option value="capture">Page setting capture (read-only)</option>
           <option value="page_safe">Page assignment (safe)</option>
           <option value="page_override">Page assignment (override)</option>
         </select>
-        <div class="hint mode-hint" data-mode="blocks">
-          Sets the team on each page's <strong>blocks</strong>. Never opens or saves the page itself.
-        </div>
+        <div class="hint mode-hint" data-mode="blocks">Sets the team on each page's blocks. Pages aren't saved.</div>
         <div class="hint mode-hint" data-mode="capture">
-          <span class="safe-tag">read-only</span> Records each page's settings — Title, menu link, menu title, parent,
-          weight, enabled, automatic URL alias, URL alias, public URL. Saves nothing. Use it as a baseline before a
-          page assignment run, then <strong>Download page settings</strong>.
+          <span class="safe-tag">read-only</span> Records each page's settings. Saves nothing.
         </div>
         <div class="hint mode-hint" data-mode="page_safe">
-          <span class="warn-tag">saves pages</span> Sets the <strong>page's own team</strong> (blocks are not touched).
-          Pages with “Provide a menu link” or “Generate automatic URL alias” on are <strong>skipped, not saved</strong>.
-          Settings and public URL are compared before and after every page.
+          <span class="warn-tag">saves pages</span> Sets the page's team. Skips pages with a menu link or automatic URL alias.
         </div>
-        <div class="hint warn-hint mode-hint" data-mode="page_override">
-          <span class="warn-tag">saves every page</span> Like safe mode, but <strong>also saves pages with a menu link or
-          automatic URL alias</strong> — Drupal may re-create a deleted menu link or rebuild the URL, and that
-          <strong>can't be undone automatically</strong>. Every page is checked before and after; the run
-          <strong>pauses at the first page whose settings or URL changed</strong>. On each site, <em>Run all</em> unlocks
-          only after a clean 1-page test that actually saved a page.
+        <div class="hint warn-hint mode-hint" data-mode="page_override"
+             title="Saving can make Drupal re-create a deleted menu link or rebuild the URL. Run all unlocks after a clean 1-page test on each site.">
+          <span class="warn-tag">saves every page</span> Includes pages with a menu link or automatic URL alias.
+          Run a 1-page test first.
         </div>
       </div>
 
       <div class="section-divider">
         <h2>4 · Run</h2>
-        <button type="button" id="fullRunBtn" style="width:100%;margin-bottom:8px;" disabled>Run all pages</button>
-        <div class="button-grid">
-          <button type="button" class="secondary" id="testRunBtn" disabled>Test (1 page)</button>
+        <div class="run-buttons">
+          <button type="button" class="secondary" id="testRunBtn" disabled>Test 1 page</button>
+          <button type="button" id="fullRunBtn" disabled>Run all</button>
           <button type="button" class="danger-outline secondary" id="stopRunBtn" disabled>Stop</button>
         </div>
-        <div class="hint" id="testHint">Test does the first page only — a safe check before running everything.</div>
-        <div class="pause-options">
-          <div class="check-row">
-            <input type="checkbox" id="pauseOnSettingsChange" checked />
-            <label for="pauseOnSettingsChange" style="margin:0;">Pause when page settings change (override mode)</label>
-          </div>
-          <div class="check-row">
-            <input type="checkbox" id="anomalyAutoPauseEnabled" checked />
-            <label for="anomalyAutoPauseEnabled" style="margin:0;">Pause on risky error patterns</label>
-          </div>
-          <div class="check-row">
-            <input type="checkbox" id="soundAlertsEnabled" checked />
-            <label for="soundAlertsEnabled" style="margin:0;">Play a sound when the run pauses or finishes</label>
-          </div>
-          <div class="hint">Untick both pauses to run straight through. Changed pages are still flagged in the reports.</div>
+        <div class="hint" id="testHint"></div>
+        <div class="options-row">
+          <label class="inline-check" id="pauseOnSettingsChangeRow"
+                 title="Override mode: pause after a page whose settings or URL changed. Changed pages are flagged in the reports either way.">
+            <input type="checkbox" id="pauseOnSettingsChange" checked /> Pause if settings change
+          </label>
+          <label class="inline-check" title="Pause on a high error rate or repeated errors. Thresholds are in Advanced settings.">
+            <input type="checkbox" id="anomalyAutoPauseEnabled" checked /> Pause on errors
+          </label>
+          <label class="inline-check" title="Alert on pause, chime when finished">
+            <input type="checkbox" id="soundAlertsEnabled" checked /> Sound
+          </label>
         </div>
-        <div class="row" style="margin-top:10px;">
-          <button type="button" class="secondary" id="downloadOutputBtn" disabled style="flex:1;">Download results</button>
-          <button type="button" class="secondary" id="downloadLogBtn" disabled style="flex:1;">Download detailed log</button>
-        </div>
-        <div class="row" style="margin-top:8px;">
-          <button type="button" class="secondary" id="downloadSettingsBtn" disabled style="flex:1;">Download page settings (before / after)</button>
-        </div>
-        <div class="hint">One row per page per field — Title, menu settings, URL alias, public URL — with <code>changed</code> = YES/no. Works during a run too.</div>
       </div>
 
-      <details class="advanced">
+<details class="advanced">
         <summary>Advanced settings</summary>
         <div>
           <label for="renderWaitMs">Render wait (ms)</label>
@@ -791,9 +796,6 @@
 
     <div class="card">
       <h2>Targets</h2>
-      <p class="hint" style="margin-top:0;">
-        Review and edit before running. Each row is one page and its team. Click <strong>Save targets</strong> to keep your edits.
-      </p>
       <div class="targets-wrap">
         <table class="targets">
           <thead>
@@ -808,9 +810,9 @@
         </table>
       </div>
       <div class="row" style="margin-top:10px;">
-        <button type="button" id="saveTargetsBtn">Save targets</button>
+        <button type="button" id="saveTargetsBtn">Save</button>
         <button type="button" class="secondary" id="addTargetBtn">Add row</button>
-        <button type="button" class="secondary" id="downloadCleanCsvBtn">Download cleaned CSV</button>
+        <button type="button" class="secondary" id="downloadCleanCsvBtn">Download CSV</button>
       </div>
       <div class="hint" id="targetsStatus"></div>
     </div>
@@ -820,7 +822,11 @@
     <div class="activity-toolbar">
       <h2>Results</h2>
       <div class="row" style="margin:0;">
-        <button type="button" class="secondary" id="copyFailuresBtn" disabled>Copy failed links</button>
+        <span class="hint" style="margin:0;align-self:center;">Download:</span>
+        <button type="button" class="secondary small" id="downloadOutputBtn" disabled title="output.csv: one row per page">Results</button>
+        <button type="button" class="secondary small" id="downloadSettingsBtn" disabled title="page_settings.csv: before/after per page per field, with changed = YES/no">Page settings</button>
+        <button type="button" class="secondary small" id="downloadLogBtn" disabled title="run_log.csv: one row per action">Log</button>
+        <button type="button" class="secondary small" id="copyFailuresBtn" disabled>Copy failed links</button>
       </div>
     </div>
     <div class="stat-row">
@@ -843,7 +849,7 @@
     </div>
     <h2 id="failuresHeading" style="margin:0 0 8px;">Needs attention</h2>
     <div class="failures" id="failuresList">
-      <div class="failures-empty">Nothing to show yet — failures and skipped pages will appear here during a run.</div>
+      <div class="failures-empty">Problems and skipped pages show up here.</div>
     </div>
   </div>
 
