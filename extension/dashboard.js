@@ -1221,6 +1221,172 @@ function maybeUnlockOverride() {
   refreshToolbar();
 }
 
+/* ─── page finder: pages missing a team (read-only) ───────────────────── */
+
+const finderTeam = document.getElementById('finderTeam');
+const finderLoadTeamsBtn = document.getElementById('finderLoadTeamsBtn');
+const finderPublished = document.getElementById('finderPublished');
+const finderPath = document.getElementById('finderPath');
+const finderBatch = document.getElementById('finderBatch');
+const finderRunBtn = document.getElementById('finderRunBtn');
+const finderStatus = document.getElementById('finderStatus');
+const finderResultRow = document.getElementById('finderResultRow');
+const finderDownloadBtn = document.getElementById('finderDownloadBtn');
+const finderLoadBtn = document.getElementById('finderLoadBtn');
+
+/** Last result: { origin, team, rows: [{nid,title,url}], batches: [[row…]…] } */
+let finderResult = null;
+let finderBusy = false;
+
+function sendToSiteTab(message) {
+  const tabId = getSelectedTabId();
+  if (tabId == null) return Promise.resolve({ ok: false, error: 'Pick the site tab in step 2 first.' });
+  return new Promise((resolve) => {
+    chrome.tabs.sendMessage(tabId, message, (res) => {
+      if (chrome.runtime.lastError) {
+        resolve({ ok: false, error: `${chrome.runtime.lastError.message} — reload the site tab and try again.` });
+        return;
+      }
+      resolve(res || { ok: false, error: 'No answer from the site tab.' });
+    });
+  });
+}
+
+function setFinderBusy(busy) {
+  finderBusy = busy;
+  finderLoadTeamsBtn.disabled = busy;
+  finderRunBtn.disabled = busy || !finderTeam.value;
+}
+
+finderLoadTeamsBtn.addEventListener('click', async () => {
+  setFinderBusy(true);
+  finderStatus.textContent = 'Loading teams…';
+  const res = await sendToSiteTab({ type: 'LIST_CONTENT_TEAMS' });
+  setFinderBusy(false);
+  if (!res.ok || !res.teams || !res.teams.length) {
+    finderStatus.textContent = res.error || 'No teams found on this site’s content list.';
+    return;
+  }
+  finderTeam.innerHTML = '<option value="">Choose a team</option>';
+  for (const t of res.teams) {
+    const o = document.createElement('option');
+    o.value = t.value;
+    o.textContent = t.text;
+    finderTeam.appendChild(o);
+  }
+  finderStatus.textContent = `${res.teams.length} teams on ${res.origin}.`;
+});
+
+finderTeam.addEventListener('change', () => setFinderBusy(finderBusy));
+
+function batchRows(rows, size) {
+  const out = [];
+  for (let i = 0; i < rows.length; i += size) out.push(rows.slice(i, i + size));
+  return out;
+}
+
+function finderPathMatches(url, prefix) {
+  const p = (prefix || '').trim();
+  if (!p || p === '/') return true;
+  const want = `/${p.replace(/^\/+|\/+$/g, '').toLowerCase()}`;
+  try {
+    const path = new URL(url).pathname.toLowerCase();
+    return path === want || path.startsWith(`${want}/`);
+  } catch (e) {
+    return false;
+  }
+}
+
+finderRunBtn.addEventListener('click', async () => {
+  const teamValue = finderTeam.value;
+  const team = finderTeam.selectedOptions[0] ? finderTeam.selectedOptions[0].textContent : '';
+  if (!teamValue) return;
+  setFinderBusy(true);
+  finderResult = null;
+  finderResultRow.hidden = true;
+  finderStatus.textContent = 'Reading the content list…';
+  const res = await sendToSiteTab({
+    type: 'FIND_PAGES_MISSING_TEAM',
+    teamValue,
+    publishedOnly: finderPublished.checked
+  });
+  setFinderBusy(false);
+  if (!res.ok) {
+    finderStatus.textContent = `Couldn’t read the content list: ${res.error}`;
+    return;
+  }
+  const rows = res.missing
+    .filter((r) => finderPathMatches(r.url, finderPath.value))
+    .sort((a, b) => a.url.localeCompare(b.url));
+  const size = Math.max(1, parseInt(finderBatch.value, 10) || 50);
+  finderResult = { origin: res.origin, team, rows, batches: batchRows(rows, size) };
+  const pathNote = finderPath.value.trim() && finderPath.value.trim() !== '/' ? ` under ${finderPath.value.trim()}` : '';
+  finderStatus.textContent =
+    `${rows.length} page(s)${pathNote} missing “${team}” — ${res.total} basic pages, ${res.withTeam} already have it.` +
+    (rows.length ? ` ${finderResult.batches.length} batch(es) of up to ${size}.` : '');
+  finderResultRow.hidden = !rows.length;
+  appendActivityLine({
+    level: 'info',
+    message: `Page finder: ${rows.length} page(s) missing ${team}`,
+    details: `${res.origin} — ${res.total} pages, ${res.withTeam} with the team`,
+    timestamp: new Date().toISOString()
+  });
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'FINDER_PROGRESS' && finderBusy) {
+    finderStatus.textContent = `Reading ${msg.label}: list page ${msg.listPage}, ${msg.found} found…`;
+  }
+});
+
+const csvQuote = (v) => `"${String(v == null ? '' : v).replace(/"/g, '""')}"`;
+
+function finderFileStem() {
+  const host = new URL(finderResult.origin).hostname.split('.')[0];
+  const team = finderResult.team.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase();
+  return `${host}_${team}`;
+}
+
+function downloadText(filename, text) {
+  const url = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv;charset=utf-8' }));
+  chrome.downloads.download({ url, filename, saveAs: false }, () => {
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  });
+}
+
+/** Node edit URL rows: the run goes straight to each page's edit form. */
+function finderBatchCsv(batch) {
+  return ['page_url,team_name', ...batch.map((r) => `${csvQuote(`${finderResult.origin}/node/${r.nid}/edit`)},${csvQuote(finderResult.team)}`)].join('\r\n');
+}
+
+finderDownloadBtn.addEventListener('click', () => {
+  if (!finderResult || !finderResult.rows.length) return;
+  const stem = finderFileStem();
+  finderResult.batches.forEach((b, i) => {
+    downloadText(`${stem}_batch_${String(i + 1).padStart(2, '0')}.csv`, finderBatchCsv(b));
+  });
+  const report = [
+    'node_id,title,public_url,edit_url,team',
+    ...finderResult.rows.map((r) =>
+      [r.nid, r.title, r.url, `${finderResult.origin}/node/${r.nid}/edit`, finderResult.team].map(csvQuote).join(',')
+    )
+  ].join('\r\n');
+  downloadText(`${stem}_missing_list.csv`, report);
+  finderStatus.textContent += ` Downloaded ${finderResult.batches.length} batch file(s) + ${stem}_missing_list.csv.`;
+});
+
+finderLoadBtn.addEventListener('click', () => {
+  if (!finderResult || !finderResult.batches.length) return;
+  const rows = finderResult.batches[0].map((r) => ({
+    page_url: `${finderResult.origin}/node/${r.nid}/edit`,
+    page_teams: finderResult.team
+  }));
+  renderTargetsTable(rows);
+  syncTargetsFromTable();
+  fileSummaryEl.textContent = `Page finder — batch 1 of ${finderResult.batches.length}`;
+  targetsStatus.textContent = `Loaded ${rows.length} page(s). Save to keep them.`;
+});
+
 /* ─── init ────────────────────────────────────────────────────────────── */
 
 /** The last run's results are saved: keep its downloads available after a reload. */

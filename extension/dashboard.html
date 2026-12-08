@@ -376,6 +376,34 @@
       width: auto;
     }
 
+    details.finder {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+
+    details.finder > summary {
+      cursor: pointer;
+      font-size: 0.85rem;
+      color: var(--accent);
+    }
+
+    details.finder[open] > summary {
+      margin-bottom: 8px;
+    }
+
+    .finder-opts {
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      align-items: center;
+    }
+
+    .finder-opts input[type="text"],
+    .finder-opts input[type="number"] {
+      padding: 4px 6px;
+    }
+
     details.advanced {
       margin-top: 14px;
       padding-top: 14px;
@@ -669,6 +697,28 @@
         CSV rows: <code>page URL, team</code> ·
         <button type="button" class="link-button" id="addCurrentTabBtn">add the selected tab</button>
       </div>
+
+      <details class="finder" id="finderPanel">
+        <summary>Find pages missing a team</summary>
+        <div class="hint" style="margin-top:0;">Reads the site's content list (pick the site tab in step 2 first). Read-only.</div>
+        <div class="row">
+          <select id="finderTeam" class="grow"><option value="">Load teams first</option></select>
+          <button type="button" class="secondary" id="finderLoadTeamsBtn">Load teams</button>
+        </div>
+        <div class="row finder-opts">
+          <label class="inline-check"><input type="checkbox" id="finderPublished" checked /> Published only</label>
+          <label class="inline-check" title="Only pages whose URL starts with this path, e.g. /nursing">
+            Path <input type="text" id="finderPath" placeholder="/ (any)" style="width:110px;" />
+          </label>
+          <label class="inline-check">Batch size <input type="number" id="finderBatch" min="1" step="1" value="50" style="width:70px;" /></label>
+        </div>
+        <button type="button" id="finderRunBtn" style="width:100%;" disabled>Find pages</button>
+        <div class="hint" id="finderStatus"></div>
+        <div class="row" id="finderResultRow" hidden>
+          <button type="button" class="secondary" id="finderDownloadBtn" style="flex:1;">Download CSVs</button>
+          <button type="button" class="secondary" id="finderLoadBtn" style="flex:1;">Load batch 1 into Targets</button>
+        </div>
+      </details>
 
       <div class="section-divider">
         <h2>2 · Site tab</h2>

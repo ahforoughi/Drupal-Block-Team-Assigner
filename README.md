@@ -23,6 +23,17 @@ https://arts.ucalgary.ca/english, ENGL - 13
 
 Team names must match the Drupal checkbox label exactly. Rows with a blank team are skipped.
 
+**Node URLs (recommended for page modes).** A row can use the node's edit URL instead of its public URL, e.g. `https://sapl.ucalgary.ca/node/269/edit, SAPL - 5`. In the page modes the run goes straight to the edit form: one page load fewer per page, and redirects or URLs changed by an earlier save don't matter, because the node ID identifies the page. In Block assignment the run opens `/node/269`, where the blocks are.
+
+## Find pages missing a team
+
+Under **1 · Pages**, open **Find pages missing a team**:
+
+1. Pick the site tab (step 2), then click **Load teams** and choose the team.
+2. Optional: **Published only** (on by default), a **Path** such as `/nursing`, and the **Batch size** (default 50).
+3. Click **Find pages**. The tool reads the site's content list (**Content → Basic page**) twice, all pages and pages already tagged with the team, and keeps the pages that don't have it. Read-only; large sites can take a minute or two.
+4. **Download CSVs** saves `<site>_<team>_batch_01.csv`, `_02`, … (node edit URLs, ready to load) plus `<site>_<team>_missing_list.csv` (node ID, title, public URL) for review. Or **Load batch 1 into Targets** to run it now.
+
 ## Run modes
 
 Each run does one job. Choose it under **3 · Action**. Hover the mode's description for more detail.
@@ -102,6 +113,8 @@ In **Results**, click **Download: Page settings**, during or after a run, to get
 |---|---|
 | "Receiving end does not exist" | Reload the extension, then the Drupal tab |
 | Blocks not found | Increase **Render wait (ms)** to 2000–3000 |
+| "Page did not finish loading in 60s" | The run moved on after 60 s instead of hanging; that page is reported. Re-run it on its own if needed |
+| Page finder: "Access denied" | Log in to the site in the selected tab, then try again |
 | `team_option_not_found` | Match the team name to the checkbox label |
 | Run auto-paused | See the reason in Activity. Resume, or untick that pause under *4 · Run* (see [Pausing and alerts](#pausing-and-alerts)) |
 | Download buttons greyed out after a run | Reload the dashboard; the last run's results are kept until the next run starts |

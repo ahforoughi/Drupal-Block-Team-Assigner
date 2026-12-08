@@ -432,6 +432,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 /* ─── run lifecycle helpers ───────────────────────────────────────── */
 
+/** "N page(s) processed" plus what this mode actually did (blocks vs page teams). */
+function runCompleteDetails(pageCount, blockAssignments, flags) {
+  if (flags.assignBlocks) return `${pageCount} page(s) processed, ${blockAssignments} block assignment(s).`;
+  if (!flags.assignPage) return `${pageCount} page(s) captured.`;
+  const count = (st) => pageSummaries.filter((p) => p.page_team_status === st).length;
+  return `${pageCount} page(s) processed: ${count('success')} saved with the team, ${count('already_set')} already had it, ${
+    pageSummaries.length - count('success') - count('already_set')
+  } skipped or failed.`;
+}
+
 const PAUSE_SETTING_KEYS = [
   'pauseOnSettingsChange',
   'anomalyAutoPauseEnabled',
@@ -666,21 +676,30 @@ async function runNextChunk() {
     /* ── SCAN current page if needed ──────────────────────────────── */
     if (!pageScanned) {
       try {
-        emitLog('info', `Page ${pi + 1}/${validPages.length}: navigate`, page.page_url);
-        await chrome.tabs.update(tabId, { url: page.page_url });
-        await waitForTabComplete(tabId);
-        if (rw > 0) await sleep(rw);
+        // Page modes + a node URL in the CSV: go straight to the edit form.
+        // Skips a page load, and redirects / changed aliases don't matter.
+        const directEditUrl = flags.assignBlocks ? '' : editUrlForNode(page.page_url);
+        let blocks = [];
+        let pageTitle = '';
+        let pageEditUrl = directEditUrl;
+        if (directEditUrl) {
+          emitLog('info', `Page ${pi + 1}/${validPages.length}: node URL — straight to edit form`, directEditUrl);
+        } else {
+          emitLog('info', `Page ${pi + 1}/${validPages.length}: navigate`, page.page_url);
+          await navigateTab(tabId, viewUrlFor(page.page_url));
+          if (rw > 0) await sleep(rw);
 
-        const scanResult = await sendScanBlocks(tabId);
-        const blocks = (scanResult && scanResult.blocks) || [];
-        if (scanResult && scanResult.error) {
-          emitLog('warn', 'Scan warning', scanResult.error);
+          const scanResult = await sendScanBlocks(tabId);
+          blocks = (scanResult && scanResult.blocks) || [];
+          if (scanResult && scanResult.error) {
+            emitLog('warn', 'Scan warning', scanResult.error);
+          }
+          pageTitle =
+            scanResult && typeof scanResult.pageTitle === 'string' ? scanResult.pageTitle : '';
+          pageEditUrl =
+            scanResult && typeof scanResult.pageEditUrl === 'string' ? scanResult.pageEditUrl : '';
         }
-        const pageTitle =
-          scanResult && typeof scanResult.pageTitle === 'string' ? scanResult.pageTitle : '';
         const pageTeam = getTeamForPage(page) || '';
-        const pageEditUrl =
-          scanResult && typeof scanResult.pageEditUrl === 'string' ? scanResult.pageEditUrl : '';
 
         pageSummaries.push({
           page_title: pageTitle,
@@ -699,10 +718,12 @@ async function runNextChunk() {
         if (captureEnabled) {
           const scanSummary = pageSummaries[pageSummaries.length - 1];
           const navigated = await captureNodeSettingsBefore(tabId, page, scanSummary, rw);
+          if (!scanSummary.page_title && scanSummary.title_before && scanSummary.title_before !== NOT_ON_FORM) {
+            scanSummary.page_title = scanSummary.title_before;
+          }
           if (navigated && currentBlocks.length) {
             // Block edit links live on the page view — go back before assigning.
-            await chrome.tabs.update(tabId, { url: page.page_url });
-            await waitForTabComplete(tabId, 30000);
+            await navigateTab(tabId, viewUrlFor(page.page_url));
             if (rw > 0) await sleep(rw);
           }
         }
@@ -712,7 +733,9 @@ async function runNextChunk() {
           `Page ${pi + 1}/${validPages.length}: scanned`,
           flags.assignBlocks
             ? `${blocks.length} block(s), ${currentBlocks.length} to assign`
-            : `${blocks.length} block(s) — not touched in this mode`
+            : directEditUrl
+              ? 'page view skipped (node URL)'
+              : `${blocks.length} block(s) — not touched in this mode`
         );
 
         if (!currentBlocks.length) {
@@ -978,7 +1001,7 @@ async function runNextChunk() {
   emitLog(
     'info',
     'Run complete',
-    `${validPages.length} page(s) processed, ${totalAssigned} assignment(s).`
+    runCompleteDetails(validPages.length, totalAssigned, flags)
   );
   await finishRun(pageLimit);
 }
@@ -1001,25 +1024,45 @@ function getTeamForPage(page) {
   return t || null;
 }
 
-function waitForTabComplete(tabId, timeoutMs) {
+/** Longest we wait for a page to finish loading before moving on (never hang). */
+const PAGE_LOAD_TIMEOUT_MS = 60000;
+
+/**
+ * Navigate and wait for the load to finish. The listener is attached before
+ * navigating so a fast load can't be missed. Resolves true if loaded, false if
+ * it gave up after the timeout.
+ */
+async function navigateTab(tabId, url, timeoutMs = PAGE_LOAD_TIMEOUT_MS) {
+  const loaded = waitForTabComplete(tabId, timeoutMs);
+  await chrome.tabs.update(tabId, { url });
+  const ok = await loaded;
+  if (!ok) emitLog('warn', `Page did not finish loading in ${Math.round(timeoutMs / 1000)}s — continuing`, url);
+  return ok;
+}
+
+/** Resolves true on the tab's next "complete", false after timeoutMs. */
+function waitForTabComplete(tabId, timeoutMs = PAGE_LOAD_TIMEOUT_MS) {
   return new Promise((resolve) => {
     let settled = false;
-    function finish() {
+    let timer = null;
+    function finish(loaded) {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       try {
         chrome.tabs.onUpdated.removeListener(listener);
       } catch (e) {
         /* ignore */
       }
-      resolve();
+      resolve(loaded);
     }
     function listener(updatedTabId, info) {
-      if (updatedTabId === tabId && info.status === 'complete') finish();
+      if (updatedTabId === tabId && info.status === 'complete') finish(true);
     }
 
     chrome.tabs.onUpdated.addListener(listener);
-    if (typeof timeoutMs === 'number' && timeoutMs > 0) setTimeout(finish, timeoutMs);
+    const ms = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : PAGE_LOAD_TIMEOUT_MS;
+    timer = setTimeout(() => finish(false), ms);
   });
 }
 
@@ -1033,12 +1076,28 @@ function isTransientReceiverError(msg) {
   );
 }
 
+/** Longest we wait for the content script to answer one message (incl. retries). */
+const MESSAGE_TIMEOUT_MS = 120000;
+
 function sendTabMessageWithRetry(tabId, message, maxAttempts, delayMs) {
   const attempts = typeof maxAttempts === 'number' ? maxAttempts : 25;
   const delay = typeof delayMs === 'number' ? delayMs : 200;
   return new Promise((resolve) => {
     let attempt = 0;
+    let done = false;
+    const finish = (r) => {
+      if (done) return;
+      done = true;
+      clearTimeout(guard);
+      resolve(r);
+    };
+    // Safety net: a content script that never answers must not stall the run.
+    const guard = setTimeout(
+      () => finish({ ok: false, error: `no answer to ${message.type} in ${MESSAGE_TIMEOUT_MS / 1000}s`, response: null }),
+      MESSAGE_TIMEOUT_MS
+    );
     function trySend() {
+      if (done) return;
       try {
         chrome.tabs.sendMessage(tabId, message, (response) => {
           if (chrome.runtime.lastError) {
@@ -1048,13 +1107,13 @@ function sendTabMessageWithRetry(tabId, message, maxAttempts, delayMs) {
               setTimeout(trySend, delay);
               return;
             }
-            resolve({ ok: false, error: errMsg, response: null });
+            finish({ ok: false, error: errMsg, response: null });
             return;
           }
-          resolve({ ok: true, error: null, response });
+          finish({ ok: true, error: null, response });
         });
       } catch (e) {
-        resolve({ ok: false, error: String(e), response: null });
+        finish({ ok: false, error: String(e), response: null });
       }
     }
     trySend();
@@ -1110,12 +1169,13 @@ async function sendAssignPageTeam(tabId, teamName, postSaveWaitMs, skipRisky) {
  * the resulting redirect to land before returning.
  */
 async function assignPageTeam(tabId, editUrl, teamName, postSaveWaitMs, renderWaitMs, skipRisky) {
-  await chrome.tabs.update(tabId, { url: editUrl });
-  await waitForTabComplete(tabId, 30000);
+  await navigateTab(tabId, editUrl);
   if (renderWaitMs > 0) await sleep(renderWaitMs);
+  // Listen before Save is clicked so a fast redirect can't be missed.
+  const saved = waitForTabComplete(tabId);
   const res = await sendAssignPageTeam(tabId, teamName, postSaveWaitMs, skipRisky);
   if (res && res.status === 'success') {
-    await waitForTabComplete(tabId, 30000);
+    await saved;
     if (typeof postSaveWaitMs === 'number' && postSaveWaitMs > 0) await sleep(postSaveWaitMs);
   }
   return res || { status: 'error', notes: 'no response from content script' };
@@ -1221,8 +1281,7 @@ const OUTPUT_NODE_SETTING_COLUMNS = [
 ];
 
 async function readNodeSettingsFromEditForm(tabId, editUrl, rw, teamName) {
-  await chrome.tabs.update(tabId, { url: editUrl });
-  await waitForTabComplete(tabId, 30000);
+  await navigateTab(tabId, editUrl);
   if (rw > 0) await sleep(rw);
   const { ok, error, response } = await sendTabMessageWithRetry(
     tabId,
@@ -1237,6 +1296,28 @@ async function readNodeSettingsFromEditForm(tabId, editUrl, rw, teamName) {
 function settingValue(settings, key) {
   const v = settings ? settings[key] : null;
   return v === null || v === undefined ? NOT_ON_FORM : String(v);
+}
+
+/** Node id from a /node/N, /node/N/ or /node/N/edit URL; null for any other URL. */
+function nodeIdFromUrl(u) {
+  try {
+    const m = new URL(u).pathname.match(/^\/node\/(\d+)(?:\/edit)?\/?$/);
+    return m ? m[1] : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+/** /node/N/edit in the CSV: the view page is /node/N (blocks live there). */
+function viewUrlFor(pageUrl) {
+  const nid = nodeIdFromUrl(pageUrl);
+  if (!nid) return pageUrl;
+  return `${new URL(pageUrl).origin}/node/${nid}`;
+}
+
+function editUrlForNode(pageUrl) {
+  const nid = nodeIdFromUrl(pageUrl);
+  return nid ? `${new URL(pageUrl).origin}/node/${nid}/edit` : '';
 }
 
 function normalizePath(p) {
@@ -1329,12 +1410,22 @@ async function captureNodeSettingsBefore(tabId, page, summary, rw) {
 
     const alias = summary.url_alias_before;
     const publicUrl = summary.public_url_before;
-    const knowsUrl = publicUrl !== NOT_ON_FORM;
-    const mismatch = knowsUrl
-      ? publicUrlMismatch(publicUrl, page.page_url)
-      : aliasMismatch(alias, page.page_url);
+    const pageNid = nodeIdFromUrl(page.page_url);
+    const editNid = nodeIdFromUrl(editUrl);
+    // Public URL is /node/N: the page has no alias, so it can't be compared
+    // with an aliased CSV URL; check the alias instead (as before).
+    const knowsUrl = publicUrl !== NOT_ON_FORM && !(nodeIdFromUrl(publicUrl) && !pageNid);
+    let mismatch;
+    let found;
+    if (pageNid) {
+      // CSV row is a node URL: the node id is the identity.
+      mismatch = pageNid !== editNid;
+      found = `/node/${editNid}`;
+    } else {
+      mismatch = knowsUrl ? publicUrlMismatch(publicUrl, page.page_url) : aliasMismatch(alias, page.page_url);
+      found = knowsUrl ? publicUrl : `/${normalizePath(alias)}`;
+    }
     if (mismatch) {
-      const found = knowsUrl ? publicUrl : `/${normalizePath(alias)}`;
       summary.node_identity_mismatch = `${found} (${summary.title_before})`;
       emitLog(
         'warn',

@@ -575,8 +575,11 @@
       });
       const u = new URL(res.url);
       if (!res.ok || u.origin !== window.location.origin) return null;
-      // Still on /node/<id> means the redirect did not happen: not a public URL.
-      if (/^\/node\/\d+\/?$/.test(u.pathname)) return null;
+      // Still on /node/<id>: with no alias, that IS the page's address. With an
+      // alias it means the site didn't redirect, so we can't tell.
+      if (/^\/node\/\d+\/?$/.test(u.pathname)) {
+        return getCurrentAlias(document) ? null : `${u.origin}/node/${m[1]}`;
+      }
       return u.origin + u.pathname;
     } catch (e) {
       return null;
@@ -585,7 +588,111 @@
     }
   }
 
+  /* ─── page finder: read the admin content list (read-only) ───────────── */
+
+  const CONTENT_LIST_PATH = '/admin/content';
+  const MAX_LIST_PAGES = 400; // 50 rows each: plenty, and stops a runaway loop
+
+  async function fetchDoc(url) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    try {
+      const res = await fetch(url, { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
+      if (res.status === 401 || res.status === 403) {
+        throw new Error('Access denied — log in to this site in the tab, then try again.');
+      }
+      if (!res.ok) throw new Error(`HTTP ${res.status} for ${url}`);
+      const html = await res.text();
+      return new DOMParser().parseFromString(html, 'text/html');
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function readTeamOptions(doc) {
+    const sel = doc.querySelector('select[name="teams"]');
+    if (!sel) return [];
+    return [...sel.options]
+      .filter((o) => o.value && o.value !== 'All')
+      .map((o) => ({ value: o.value, text: normText(o.textContent) }));
+  }
+
+  /** Rows of one admin/content page: node id, title, public (alias) URL. */
+  function readContentRows(doc) {
+    const out = [];
+    const table = [...doc.querySelectorAll('table')].find((t) => t.querySelector('tbody tr td'));
+    if (!table) return out;
+    for (const tr of table.querySelectorAll('tbody tr')) {
+      const edit = tr.querySelector('a[href*="/node/"][href*="/edit"]');
+      const m = edit && edit.getAttribute('href').match(/\/node\/(\d+)\/edit/);
+      if (!m) continue;
+      const titleLink = [...tr.querySelectorAll('a[href]')].find(
+        (a) => !/\/(edit|delete)(\?|$)/.test(a.getAttribute('href')) && normText(a.textContent)
+      );
+      const href = titleLink ? new URL(titleLink.getAttribute('href'), window.location.origin) : null;
+      out.push({
+        nid: m[1],
+        title: titleLink ? normText(titleLink.textContent) : '',
+        url: href ? href.origin + href.pathname : `${window.location.origin}/node/${m[1]}`
+      });
+    }
+    return out;
+  }
+
+  /** Every basic page matching the filters, following the pager to the end. */
+  async function listContentPages({ teams, status, label }) {
+    const items = new Map();
+    for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
+      const q = new URLSearchParams({ type: 'page', status: status || 'All', teams: teams || 'All', page: String(page) });
+      const doc = await fetchDoc(`${CONTENT_LIST_PATH}?${q}`);
+      if (page === 0 && !doc.querySelector('select[name="teams"]')) {
+        throw new Error('This site\'s content list has no Teams filter (or you are not logged in).');
+      }
+      const rows = readContentRows(doc);
+      for (const r of rows) items.set(r.nid, r);
+      chrome.runtime
+        .sendMessage({ type: 'FINDER_PROGRESS', label, listPage: page + 1, found: items.size })
+        .catch(() => {});
+      const next = doc.querySelector('.pager__item--next a, li.pager-next a, a[rel="next"]');
+      if (!rows.length || !next) break;
+    }
+    return [...items.values()];
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg.type === 'LIST_CONTENT_TEAMS') {
+      (async () => {
+        try {
+          const doc = await fetchDoc(`${CONTENT_LIST_PATH}?type=page`);
+          sendResponse({ ok: true, origin: window.location.origin, teams: readTeamOptions(doc) });
+        } catch (e) {
+          sendResponse({ ok: false, error: String(e && e.message ? e.message : e) });
+        }
+      })();
+      return true;
+    }
+
+    if (msg.type === 'FIND_PAGES_MISSING_TEAM') {
+      (async () => {
+        try {
+          const status = msg.publishedOnly ? '1' : 'All';
+          const all = await listContentPages({ status, label: 'all pages' });
+          const withTeam = await listContentPages({ status, teams: msg.teamValue, label: 'pages with the team' });
+          const has = new Set(withTeam.map((r) => r.nid));
+          sendResponse({
+            ok: true,
+            origin: window.location.origin,
+            total: all.length,
+            withTeam: withTeam.length,
+            missing: all.filter((r) => !has.has(r.nid))
+          });
+        } catch (e) {
+          sendResponse({ ok: false, error: String(e && e.message ? e.message : e) });
+        }
+      })();
+      return true;
+    }
+
     if (msg.type === 'CAPTURE_NODE_SETTINGS') {
       (async () => {
         try {
