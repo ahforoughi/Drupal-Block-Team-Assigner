@@ -613,7 +613,7 @@
     const sel = doc.querySelector('select[name="teams"]');
     if (!sel) return [];
     return [...sel.options]
-      .filter((o) => o.value && o.value !== 'All')
+      .filter((o) => o.value && o.value !== 'All' && o.value !== '0' && !/^-\s*any\s*-$/i.test(normText(o.textContent)))
       .map((o) => ({ value: o.value, text: normText(o.textContent) }));
   }
 
@@ -643,7 +643,11 @@
   async function listContentPages({ teams, status, label }) {
     const items = new Map();
     for (let page = 0; page < MAX_LIST_PAGES; page += 1) {
-      const q = new URLSearchParams({ type: 'page', status: status || 'All', teams: teams || 'All', page: String(page) });
+      // Leave out filters we don't set: the "any" value differs by site ("All" or "0").
+      const q = new URLSearchParams({ type: 'page' });
+      if (status && status !== 'All') q.set('status', status);
+      if (teams) q.set('teams', teams);
+      q.set('page', String(page));
       const doc = await fetchDoc(`${CONTENT_LIST_PATH}?${q}`);
       if (page === 0 && !doc.querySelector('select[name="teams"]')) {
         throw new Error('This site\'s content list has no Teams filter (or you are not logged in).');
@@ -678,6 +682,13 @@
           const status = msg.publishedOnly ? '1' : 'All';
           const all = await listContentPages({ status, label: 'all pages' });
           const withTeam = await listContentPages({ status, teams: msg.teamValue, label: 'pages with the team' });
+          const allIds = new Set(all.map((r) => r.nid));
+          if (withTeam.some((r) => !allIds.has(r.nid))) {
+            throw new Error(
+              `The full page list (${all.length}) is missing pages that have the team (${withTeam.length}). ` +
+                'The content list filters may work differently on this site — nothing was downloaded.'
+            );
+          }
           const has = new Set(withTeam.map((r) => r.nid));
           sendResponse({
             ok: true,
