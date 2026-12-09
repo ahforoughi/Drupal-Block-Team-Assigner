@@ -737,29 +737,6 @@
       return true;
     }
 
-    // Read-only: GET one node edit form on this site and return its HTML.
-    if (msg.type === 'FETCH_EDIT_HTML') {
-      (async () => {
-        const path = String(msg.path || '');
-        if (!/^\/node\/\d+\/edit$/.test(path)) {
-          sendResponse({ ok: false, error: 'Not a node edit path' });
-          return;
-        }
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 60000);
-        try {
-          const res = await fetch(path, { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
-          const html = await res.text();
-          sendResponse({ ok: res.ok, status: res.status, finalPath: new URL(res.url).pathname, html });
-        } catch (e) {
-          sendResponse({ ok: false, status: 0, error: e && e.name === 'AbortError' ? 'Timed out after 60s' : String(e) });
-        } finally {
-          clearTimeout(timer);
-        }
-      })();
-      return true;
-    }
-
     if (msg.type === 'LIST_CONTENT_TEAMS') {
       (async () => {
         try {

@@ -34,14 +34,13 @@ Under **1 · Pages**, open **Find pages missing a team**:
 3. Click **Find pages**. The tool reads the site's content list (**Content → Basic page**) twice, all pages and pages already tagged with the team, and keeps the pages that don't have it. Read-only; large sites can take a minute or two.
 4. **Download CSVs** saves `<site>_<team>_batch_01.csv`, `_02`, … (node edit URLs, ready to load) plus `<site>_<team>_missing_list.csv` (node ID, title, public URL) for review. Or **Load batch 1 into Targets** to run it now.
 
-## Export pages and save their HTML
+## Export pages with edit URLs
 
-Under **1 · Pages**, open **Export pages and save their HTML**. Everything here is read-only.
+Under **1 · Pages**, open **Export pages with edit URLs**. Read-only.
 
 1. Pick the site tab (step 2). Optional: **Load teams** and choose a team (default **Any team**), **Published only**, and a **Path** such as `/english`.
 2. Click **Export CSV**. This runs the same export as the **CSV** button under **Content**, then keeps basic pages only (and published only, if ticked). The site's export applies the team filter but ignores the type and status filters, so the tool filters those itself.
 3. **Download CSV + edit URLs** saves the site's export with an extra **Edit URL** column (`https://<site>/node/<id>/edit`).
-4. **Save page HTML (.zip)** opens each page's edit form (a plain read, nothing is saved) and downloads `<site>_<team>_pages_<date>_html.zip` with one `node-<id>-edit.html` per page plus `index.csv` (node ID, title, public URL, edit URL, file, HTTP status). Pages that fail, or that redirect to the login page, are listed in `index.csv` with a note. **Stop** downloads what it has so far as `_partial.zip`.
 
 ## Run modes
 

@@ -721,8 +721,8 @@
       </details>
 
       <details class="finder" id="exportPanel">
-        <summary>Export pages and save their HTML</summary>
-        <div class="hint" style="margin-top:0;">Runs the content list's CSV export, adds edit URLs, then saves each page's edit form HTML. Read-only.</div>
+        <summary>Export pages with edit URLs</summary>
+        <div class="hint" style="margin-top:0;">Runs the content list's CSV export and adds edit URLs. Read-only.</div>
         <div class="row">
           <select id="exportTeam" class="grow"><option value="">Any team</option></select>
           <button type="button" class="secondary" id="exportLoadTeamsBtn">Load teams</button>
@@ -737,8 +737,6 @@
         <div class="hint" id="exportStatus"></div>
         <div class="row" id="exportResultRow" hidden>
           <button type="button" class="secondary" id="exportCsvBtn" style="flex:1;">Download CSV + edit URLs</button>
-          <button type="button" class="secondary" id="exportHtmlBtn" style="flex:1;">Save page HTML (.zip)</button>
-          <button type="button" class="secondary" id="exportStopBtn" hidden>Stop</button>
         </div>
       </details>
 
