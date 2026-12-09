@@ -663,7 +663,103 @@
     return [...items.values()];
   }
 
+  /* ─── page export: the site's own content CSV export (read-only) ──────── */
+
+  const EXPORT_MAX_STEPS = 2000;
+
+  /**
+   * Runs the content list's CSV export (views_data_export batch) with these filters
+   * and returns the CSV text. Same as clicking the CSV button under the list.
+   */
+  async function exportContentCsv({ teams, status }) {
+    const q = new URLSearchParams({ type: 'page' });
+    if (status && status !== 'All') q.set('status', status);
+    if (teams) q.set('teams', teams);
+    const listDoc = await fetchDoc(`${CONTENT_LIST_PATH}?${q}`);
+    const link = [...listDoc.querySelectorAll('a[href]')].find((a) => {
+      const href = a.getAttribute('href') || '';
+      return /content-export/.test(href) || (/_format=csv/.test(href) && /csv/i.test(a.textContent + a.className));
+    });
+    if (!link) throw new Error('No CSV export button on this site’s content list.');
+    const exportUrl = new URL(link.getAttribute('href'), window.location.origin).href;
+
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 60000);
+    let start;
+    try {
+      start = await fetch(exportUrl, { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+    if (start.status === 401 || start.status === 403) {
+      throw new Error('Access denied — log in to this site in the tab, then try again.');
+    }
+    if (!start.ok) throw new Error(`HTTP ${start.status} starting the export`);
+    if (/text\/csv/.test(start.headers.get('content-type') || '')) return start.text();
+
+    const batchId = new URL(start.url).searchParams.get('id');
+    if (!batchId) throw new Error('The export did not start a batch job.');
+    for (let step = 0; step < EXPORT_MAX_STEPS; step += 1) {
+      const res = await fetch(`/batch?id=${encodeURIComponent(batchId)}&op=do`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-Requested-With': 'XMLHttpRequest', 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: ''
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status} while exporting`);
+      const j = await res.json();
+      if (j.status === false) throw new Error(`The export failed: ${normText(j.data || j.message || '')}`);
+      const pct = Number(j.percentage) || 0;
+      chrome.runtime.sendMessage({ type: 'EXPORT_PROGRESS', percentage: pct }).catch(() => {});
+      if (pct >= 100) break;
+    }
+    const done = await fetchDoc(`/batch?id=${encodeURIComponent(batchId)}&op=finished`);
+    const fileLink = [...done.querySelectorAll('a[href]')].find((a) => /\.csv(\?|$)/i.test(a.getAttribute('href')));
+    if (!fileLink) throw new Error('The export finished but no CSV file link was found.');
+    const file = await fetch(new URL(fileLink.getAttribute('href'), window.location.origin).href, {
+      credentials: 'include',
+      cache: 'no-store'
+    });
+    if (!file.ok) throw new Error(`HTTP ${file.status} downloading the export`);
+    return file.text();
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (msg.type === 'EXPORT_CONTENT_CSV') {
+      (async () => {
+        try {
+          const csv = await exportContentCsv({ teams: msg.teamValue, status: msg.publishedOnly ? '1' : 'All' });
+          sendResponse({ ok: true, origin: window.location.origin, csv });
+        } catch (e) {
+          sendResponse({ ok: false, error: String(e && e.message ? e.message : e) });
+        }
+      })();
+      return true;
+    }
+
+    // Read-only: GET one node edit form on this site and return its HTML.
+    if (msg.type === 'FETCH_EDIT_HTML') {
+      (async () => {
+        const path = String(msg.path || '');
+        if (!/^\/node\/\d+\/edit$/.test(path)) {
+          sendResponse({ ok: false, error: 'Not a node edit path' });
+          return;
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 60000);
+        try {
+          const res = await fetch(path, { credentials: 'include', cache: 'no-store', signal: ctrl.signal });
+          const html = await res.text();
+          sendResponse({ ok: res.ok, status: res.status, finalPath: new URL(res.url).pathname, html });
+        } catch (e) {
+          sendResponse({ ok: false, status: 0, error: e && e.name === 'AbortError' ? 'Timed out after 60s' : String(e) });
+        } finally {
+          clearTimeout(timer);
+        }
+      })();
+      return true;
+    }
+
     if (msg.type === 'LIST_CONTENT_TEAMS') {
       (async () => {
         try {

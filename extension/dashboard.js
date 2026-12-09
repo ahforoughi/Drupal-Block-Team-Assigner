@@ -1275,6 +1275,7 @@ finderLoadTeamsBtn.addEventListener('click', async () => {
     finderTeam.appendChild(o);
   }
   finderStatus.textContent = `${res.teams.length} teams on ${res.origin}.`;
+  fillExportTeams(res.teams);
 });
 
 finderTeam.addEventListener('change', () => setFinderBusy(finderBusy));
@@ -1385,6 +1386,338 @@ finderLoadBtn.addEventListener('click', () => {
   syncTargetsFromTable();
   fileSummaryEl.textContent = `Page finder — batch 1 of ${finderResult.batches.length}`;
   targetsStatus.textContent = `Loaded ${rows.length} page(s). Save to keep them.`;
+});
+
+/* ─── export pages + save their edit-form HTML (read-only) ───────────── */
+
+const exportTeam = document.getElementById('exportTeam');
+const exportLoadTeamsBtn = document.getElementById('exportLoadTeamsBtn');
+const exportPublished = document.getElementById('exportPublished');
+const exportPath = document.getElementById('exportPath');
+const exportRunBtn = document.getElementById('exportRunBtn');
+const exportStatus = document.getElementById('exportStatus');
+const exportResultRow = document.getElementById('exportResultRow');
+const exportCsvBtn = document.getElementById('exportCsvBtn');
+const exportHtmlBtn = document.getElementById('exportHtmlBtn');
+const exportStopBtn = document.getElementById('exportStopBtn');
+
+const HTML_FETCH_CONCURRENCY = 3;
+
+/** { origin, team, header: [...], rows: [{cells, nid, title, alias, editUrl}] } */
+let exportResult = null;
+let exportBusy = false;
+let exportStopRequested = false;
+
+function fillExportTeams(teams) {
+  const keep = exportTeam.value;
+  exportTeam.innerHTML = '<option value="">Any team</option>';
+  for (const t of teams) {
+    const o = document.createElement('option');
+    o.value = t.value;
+    o.textContent = t.text;
+    exportTeam.appendChild(o);
+  }
+  exportTeam.value = keep;
+}
+
+function setExportBusy(busy) {
+  exportBusy = busy;
+  exportLoadTeamsBtn.disabled = busy;
+  exportRunBtn.disabled = busy;
+  exportCsvBtn.disabled = busy;
+  exportHtmlBtn.disabled = busy;
+  exportStopBtn.hidden = !busy || exportResultRow.hidden;
+}
+
+exportLoadTeamsBtn.addEventListener('click', async () => {
+  setExportBusy(true);
+  exportStatus.textContent = 'Loading teams…';
+  const res = await sendToSiteTab({ type: 'LIST_CONTENT_TEAMS' });
+  setExportBusy(false);
+  if (!res.ok || !res.teams || !res.teams.length) {
+    exportStatus.textContent = res.error || 'No teams found on this site’s content list.';
+    return;
+  }
+  fillExportTeams(res.teams);
+  exportStatus.textContent = `${res.teams.length} teams on ${res.origin}.`;
+});
+
+/** RFC 4180 CSV: quoted fields, doubled quotes, commas and newlines inside quotes. */
+function parseCsvRecords(text) {
+  const rows = [];
+  let row = [];
+  let field = '';
+  let quoted = false;
+  const s = String(text || '').replace(/^﻿/, '');
+  for (let i = 0; i < s.length; i += 1) {
+    const c = s[i];
+    if (quoted) {
+      if (c === '"') {
+        if (s[i + 1] === '"') {
+          field += '"';
+          i += 1;
+        } else quoted = false;
+      } else field += c;
+    } else if (c === '"') quoted = true;
+    else if (c === ',') {
+      row.push(field);
+      field = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && s[i + 1] === '\n') i += 1;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = '';
+    } else field += c;
+  }
+  if (field !== '' || row.length) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((v) => v.trim() !== ''));
+}
+
+function exportColumn(header, ...names) {
+  const lower = header.map((h) => h.trim().toLowerCase());
+  for (const n of names) {
+    const i = lower.indexOf(n);
+    if (i !== -1) return i;
+  }
+  return -1;
+}
+
+exportRunBtn.addEventListener('click', async () => {
+  const teamValue = exportTeam.value;
+  const team = teamValue && exportTeam.selectedOptions[0] ? exportTeam.selectedOptions[0].textContent : '';
+  setExportBusy(true);
+  exportResult = null;
+  exportResultRow.hidden = true;
+  exportStatus.textContent = 'Exporting the content list…';
+  const res = await sendToSiteTab({ type: 'EXPORT_CONTENT_CSV', teamValue, publishedOnly: exportPublished.checked });
+  setExportBusy(false);
+  if (!res.ok) {
+    exportStatus.textContent = `Couldn’t export: ${res.error}`;
+    return;
+  }
+  const records = parseCsvRecords(res.csv);
+  const header = records.shift() || [];
+  const nidCol = exportColumn(header, 'node id', 'nid', 'id');
+  if (nidCol === -1) {
+    exportStatus.textContent = `The export has no “Node ID” column (columns: ${header.join(', ')}).`;
+    return;
+  }
+  const titleCol = exportColumn(header, 'title');
+  const aliasCol = exportColumn(header, 'page alias', 'alias', 'url', 'path');
+  // The export applies the Teams filter but not Content type / Published, so filter here.
+  const typeCol = exportColumn(header, 'content type', 'type');
+  const statusCol = exportColumn(header, 'status');
+  const seen = new Set();
+  const rows = [];
+  let otherType = 0;
+  let unpublished = 0;
+  for (const cells of records) {
+    const nid = String(cells[nidCol] || '').trim();
+    if (!/^\d+$/.test(nid) || seen.has(nid)) continue;
+    if (typeCol !== -1 && String(cells[typeCol]).trim().toLowerCase() !== 'basic page') {
+      otherType += 1;
+      continue;
+    }
+    if (exportPublished.checked && statusCol !== -1 && String(cells[statusCol]).trim().toLowerCase() !== 'published') {
+      unpublished += 1;
+      continue;
+    }
+    seen.add(nid);
+    const alias = aliasCol === -1 ? '' : String(cells[aliasCol] || '').trim();
+    if (aliasCol !== -1 && !finderPathMatches(alias || `${res.origin}/node/${nid}`, exportPath.value)) continue;
+    rows.push({
+      cells,
+      nid,
+      title: titleCol === -1 ? '' : cells[titleCol],
+      alias,
+      editUrl: `${res.origin}/node/${nid}/edit`
+    });
+  }
+  exportResult = { origin: res.origin, team, header, rows };
+  const pathNote = exportPath.value.trim() && exportPath.value.trim() !== '/' ? ` under ${exportPath.value.trim()}` : '';
+  const skipped = [otherType && `${otherType} not basic pages`, unpublished && `${unpublished} unpublished`].filter(Boolean);
+  exportStatus.textContent =
+    `${rows.length} page(s)${pathNote}${team ? ` with ${team}` : ''} in the export` +
+    (skipped.length ? ` (left out: ${skipped.join(', ')}).` : '.');
+  exportResultRow.hidden = !rows.length;
+  appendActivityLine({
+    level: 'info',
+    message: `Page export: ${rows.length} page(s)${team ? ` with ${team}` : ''}${pathNote}`,
+    timestamp: new Date().toISOString()
+  });
+});
+
+function exportFileStem() {
+  const host = new URL(exportResult.origin).hostname.split('.')[0];
+  const team = exportResult.team ? `_${exportResult.team.replace(/[^a-z0-9]+/gi, '-').replace(/^-|-$/g, '').toLowerCase()}` : '';
+  return `${host}${team}_pages_${new Date().toISOString().slice(0, 10)}`;
+}
+
+exportCsvBtn.addEventListener('click', () => {
+  if (!exportResult) return;
+  const lines = [
+    [...exportResult.header, 'Edit URL'].map(csvQuote).join(','),
+    ...exportResult.rows.map((r) => [...r.cells, r.editUrl].map(csvQuote).join(','))
+  ];
+  downloadText(`${exportFileStem()}.csv`, lines.join('\r\n'));
+  exportStatus.textContent = `Downloaded ${exportFileStem()}.csv (${exportResult.rows.length} rows).`;
+});
+
+/* Minimal zip writer (deflate via CompressionStream) — no library needed. */
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i += 1) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+async function deflateRaw(bytes) {
+  const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+class ZipBuilder {
+  constructor() {
+    this.parts = [];
+    this.central = [];
+    this.offset = 0;
+  }
+
+  async add(name, text) {
+    const data = new TextEncoder().encode(text);
+    const nameBytes = new TextEncoder().encode(name);
+    const packed = await deflateRaw(data);
+    const crc = crc32(data);
+    const d = new Date();
+    const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+    const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true);
+    local.setUint16(4, 20, true);
+    local.setUint16(6, 0x0800, true); // UTF-8 names
+    local.setUint16(8, 8, true); // deflate
+    local.setUint16(10, time, true);
+    local.setUint16(12, date, true);
+    local.setUint32(14, crc, true);
+    local.setUint32(18, packed.length, true);
+    local.setUint32(22, data.length, true);
+    local.setUint16(26, nameBytes.length, true);
+    this.parts.push(local.buffer, nameBytes, packed);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true);
+    cen.setUint16(4, 20, true);
+    cen.setUint16(6, 20, true);
+    cen.setUint16(8, 0x0800, true);
+    cen.setUint16(10, 8, true);
+    cen.setUint16(12, time, true);
+    cen.setUint16(14, date, true);
+    cen.setUint32(16, crc, true);
+    cen.setUint32(20, packed.length, true);
+    cen.setUint32(24, data.length, true);
+    cen.setUint16(28, nameBytes.length, true);
+    cen.setUint32(42, this.offset, true);
+    this.central.push(cen.buffer, nameBytes);
+    this.offset += 30 + nameBytes.length + packed.length;
+    this.count = (this.count || 0) + 1;
+  }
+
+  blob() {
+    const cenSize = this.central.reduce((n, p) => n + p.byteLength, 0);
+    const end = new DataView(new ArrayBuffer(22));
+    end.setUint32(0, 0x06054b50, true);
+    end.setUint16(8, this.count || 0, true);
+    end.setUint16(10, this.count || 0, true);
+    end.setUint32(12, cenSize, true);
+    end.setUint32(16, this.offset, true);
+    return new Blob([...this.parts, ...this.central, end.buffer], { type: 'application/zip' });
+  }
+}
+
+exportStopBtn.addEventListener('click', () => {
+  exportStopRequested = true;
+  exportStopBtn.disabled = true;
+  exportStatus.textContent += ' Stopping…';
+});
+
+exportHtmlBtn.addEventListener('click', async () => {
+  if (!exportResult || !exportResult.rows.length) return;
+  const rows = exportResult.rows;
+  const zip = new ZipBuilder();
+  const index = [];
+  let done = 0;
+  let failed = 0;
+  let next = 0;
+  exportStopRequested = false;
+  exportStopBtn.disabled = false;
+  setExportBusy(true);
+  exportStatus.textContent = `Saving HTML: 0 / ${rows.length}…`;
+
+  async function worker() {
+    while (!exportStopRequested && next < rows.length) {
+      const r = rows[next];
+      next += 1;
+      const path = `/node/${r.nid}/edit`;
+      const res = await sendToSiteTab({ type: 'FETCH_EDIT_HTML', path });
+      // A redirect (e.g. to the login page) means we did not get the edit form.
+      const good = res.ok && res.finalPath === path;
+      const file = good ? `node-${r.nid}-edit.html` : '';
+      if (good) await zip.add(file, res.html);
+      else failed += 1;
+      index.push({
+        r,
+        file,
+        status: res.status || 0,
+        note: good ? '' : res.error || (res.finalPath && res.finalPath !== path ? `redirected to ${res.finalPath}` : `HTTP ${res.status}`)
+      });
+      done += 1;
+      exportStatus.textContent = `Saving HTML: ${done} / ${rows.length}${failed ? ` (${failed} failed)` : ''}…`;
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(HTML_FETCH_CONCURRENCY, rows.length) }, worker));
+
+  index.sort((a, b) => Number(a.r.nid) - Number(b.r.nid));
+  await zip.add(
+    'index.csv',
+    '﻿' +
+      [
+        'node_id,title,public_url,edit_url,file,http_status,note',
+        ...index.map((x) => [x.r.nid, x.r.title, x.r.alias, x.r.editUrl, x.file, x.status, x.note].map(csvQuote).join(','))
+      ].join('\r\n')
+  );
+  const name = `${exportFileStem()}_html${exportStopRequested ? '_partial' : ''}.zip`;
+  const url = URL.createObjectURL(zip.blob());
+  chrome.downloads.download({ url, filename: name, saveAs: false }, () => {
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  });
+  setExportBusy(false);
+  exportStatus.textContent =
+    `${exportStopRequested ? 'Stopped. ' : ''}Saved ${done - failed} page(s) to ${name}` +
+    (failed ? ` — ${failed} failed (see index.csv).` : '.');
+  appendActivityLine({
+    level: failed ? 'warn' : 'info',
+    message: `Page HTML: saved ${done - failed} of ${rows.length}${failed ? `, ${failed} failed` : ''} → ${name}`,
+    timestamp: new Date().toISOString()
+  });
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg.type === 'EXPORT_PROGRESS' && exportBusy) {
+    exportStatus.textContent = `Exporting the content list… ${Math.round(msg.percentage)}%`;
+  }
 });
 
 /* ─── init ────────────────────────────────────────────────────────────── */

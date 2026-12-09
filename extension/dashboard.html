@@ -720,6 +720,28 @@
         </div>
       </details>
 
+      <details class="finder" id="exportPanel">
+        <summary>Export pages and save their HTML</summary>
+        <div class="hint" style="margin-top:0;">Runs the content list's CSV export, adds edit URLs, then saves each page's edit form HTML. Read-only.</div>
+        <div class="row">
+          <select id="exportTeam" class="grow"><option value="">Any team</option></select>
+          <button type="button" class="secondary" id="exportLoadTeamsBtn">Load teams</button>
+        </div>
+        <div class="row finder-opts">
+          <label class="inline-check"><input type="checkbox" id="exportPublished" checked /> Published only</label>
+          <label class="inline-check" title="Only pages whose alias starts with this path, e.g. /english">
+            Path <input type="text" id="exportPath" placeholder="/ (any)" style="width:110px;" />
+          </label>
+        </div>
+        <button type="button" id="exportRunBtn" style="width:100%;">Export CSV</button>
+        <div class="hint" id="exportStatus"></div>
+        <div class="row" id="exportResultRow" hidden>
+          <button type="button" class="secondary" id="exportCsvBtn" style="flex:1;">Download CSV + edit URLs</button>
+          <button type="button" class="secondary" id="exportHtmlBtn" style="flex:1;">Save page HTML (.zip)</button>
+          <button type="button" class="secondary" id="exportStopBtn" hidden>Stop</button>
+        </div>
+      </details>
+
       <div class="section-divider">
         <h2>2 · Site tab</h2>
         <div class="row">
